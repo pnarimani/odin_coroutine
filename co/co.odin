@@ -150,12 +150,11 @@ yield :: proc(loc := #caller_location) {
 }
 
 // Pauses for a number of seconds, and always at least until the next update.
-// Consecutive waits do not drift: ten waits of 0.1 take one second at any frame rate.
+// As Unity's WaitForSeconds, it ends on the first update at which the time has passed, and what is
+// left over is dropped: ten waits of 0.09 take one second at 60 updates per second, not 0.9.
 wait :: proc(seconds: f32, loc := #caller_location) {
-	self    := require_current(loc)
-	wake_at := self.scheduler.time + f64(seconds) - take_overshoot(self, seconds)
-	pause(Timer{wake_at}, loc)
-	self.overshoot = self.scheduler.time - wake_at
+	s := require_current(loc).scheduler
+	pause(Timer{s.time + f64(seconds)}, loc)
 }
 
 // Pauses for a number of updates.
@@ -227,7 +226,7 @@ tween :: proc(value: ^$T, target: T, seconds: f32, curve := ease.Ease.Linear, lo
 	where intrinsics.type_is_float(T) || (intrinsics.type_is_array(T) && intrinsics.type_is_float(intrinsics.type_elem_type(T))) {
 	self    := require_current(loc)
 	from    := value^
-	elapsed := take_overshoot(self, seconds)
+	elapsed := f64(0)
 
 	for elapsed + TIME_TOLERANCE < f64(seconds) {
 		amount := ease.ease(curve, f32(elapsed) / seconds)
@@ -241,7 +240,6 @@ tween :: proc(value: ^$T, target: T, seconds: f32, curve := ease.Ease.Linear, lo
 	}
 
 	value^ = target
-	self.overshoot = elapsed - f64(seconds)
 }
 
 // ---------------------------------------------------------------------------

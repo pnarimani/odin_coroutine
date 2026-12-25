@@ -78,6 +78,7 @@ co.update(dt, &ui)
 
 ## Things to know
 
+- **Waits are timed like Unity's `WaitForSeconds`.** A wait ends on the first update at which its time has passed, and the next one starts from zero, so a chain of short waits takes a little longer than their sum.
 - **Use `co.on_exit` rather than `defer` for anything that must happen.** A stopped coroutine never reaches the end of its scopes, so its `defer` statements do not run.
 - **Do not keep temporary memory across a pause.** If you call `free_all(context.temp_allocator)` every frame, whatever a coroutine allocated there is gone when it continues. Use `co.allocator()` instead.
 - **Do not free something that a coroutine still uses.** Give it an owner, and call `stop_all` first.
