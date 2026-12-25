@@ -172,6 +172,8 @@ coroutine_main :: proc "c" () -> ! {
 	}
 }
 
+// Every way to pause goes through here. The tag lets RavenLS work out which procedures can pause.
+@(tag="pauses")
 pause :: proc(waiting: Waiting, loc: runtime.Source_Code_Location) {
 	c := require_current(loc)
 	assert(!c.cleaning_up, "a co.on_exit cleanup cannot pause", loc)
