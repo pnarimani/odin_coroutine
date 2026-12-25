@@ -34,7 +34,10 @@ load_two_builds :: proc(t: ^testing.T) -> (old, new: Game, ok: bool) {
 	testing.expect_value(t, err, nil) or_return
 	builds := [2]^Game{&old, &new}
 	for build, i in builds {
-		path := fmt.tprintf("%s/%d.%s", folder, i, dynlib.LIBRARY_FILE_EXTENSION)
+		// Joined with the system's own separator, since Windows does not load a library from a path with /.
+		name := fmt.tprintf("%d.%s", i, dynlib.LIBRARY_FILE_EXTENSION)
+		path, path_err := os.join_path({folder, name}, context.temp_allocator)
+		testing.expect_value(t, path_err, nil) or_return
 		command := []string{
 			ODIN_ROOT + "odin", "build", #directory + "game", "-build-mode:dll",
 			fmt.tprintf("-out:%s", path), OWN_GLOBALS,
