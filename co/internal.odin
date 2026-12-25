@@ -26,10 +26,9 @@ Coroutine :: struct {
 	returned:    bool,   // `call` ran to its end, so the fiber can be reused as it is.
 	cleaning_up: bool,
 
-	waiting:   Waiting,
-	overshoot: f64, // How late the last wait or tween ended. The next one makes up for it.
-	cleanups:  [dynamic]Cleanup,
-	arena:     runtime.Arena, // For `allocator`. Takes no memory until it is used.
+	waiting:  Waiting,
+	cleanups: [dynamic]Cleanup,
+	arena:    runtime.Arena, // For `allocator`. Takes no memory until it is used.
 }
 
 Status :: enum {
@@ -121,7 +120,6 @@ launch :: proc(call: proc(args: rawptr), args: rawptr, owner: rawptr, on: ^Sched
 	c.args      = args
 	c.returned  = false
 	c.waiting   = Next_Update{}
-	c.overshoot = 0
 	append(&s.active, c)
 
 	handle := Handle{c, c.id}
@@ -177,8 +175,7 @@ coroutine_main :: proc "c" () -> ! {
 pause :: proc(waiting: Waiting, loc: runtime.Source_Code_Location) {
 	c := require_current(loc)
 	assert(!c.cleaning_up, "a co.on_exit cleanup cannot pause", loc)
-	c.waiting   = waiting
-	c.overshoot = 0
+	c.waiting = waiting
 	fiber_switch(&c.fiber, c.return_to)
 }
 
@@ -242,11 +239,6 @@ are_done :: proc(others: Others) -> bool {
 require_current :: proc(loc: runtime.Source_Code_Location) -> ^Coroutine {
 	assert(current != nil, "this can only be called from inside a coroutine", loc)
 	return current
-}
-
-// After a hitch longer than the wait itself, carry on from now instead of rushing to catch up.
-take_overshoot :: proc(c: ^Coroutine, seconds: f32) -> f64 {
-	return c.overshoot if c.overshoot < f64(seconds) else 0
 }
 
 // ---------------------------------------------------------------------------

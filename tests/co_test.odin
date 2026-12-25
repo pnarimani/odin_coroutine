@@ -65,17 +65,17 @@ passes_all_arguments :: proc(t: ^testing.T) {
 }
 
 @(test)
-waits_do_not_drift :: proc(t: ^testing.T) {
+time_past_the_end_of_a_wait_is_dropped :: proc(t: ^testing.T) {
 	defer co.destroy()
 	waits :: proc() {
 		for _ in 0..<100 {
 			co.wait(0.1)
 		}
 	}
-	// 100 * 0.1 seconds is 10 seconds, whatever the frame rate.
+	// Every wait ends on a whole update: at 0.07 seconds each, a wait of 0.1 takes two.
 	testing.expect_value(t, updates_until_done(co.start(waits), 1.0 / 60.0), 600)
 	testing.expect_value(t, updates_until_done(co.start(waits), 1.0 / 30.0), 300)
-	testing.expect_value(t, updates_until_done(co.start(waits), 0.07), 143)
+	testing.expect_value(t, updates_until_done(co.start(waits), 0.07), 200)
 
 	mixed :: proc() {
 		x: f32
@@ -85,8 +85,8 @@ waits_do_not_drift :: proc(t: ^testing.T) {
 			co.tween(&x, 0, 0.2)
 		}
 	}
-	testing.expect_value(t, updates_until_done(co.start(mixed), 1.0 / 60.0), 300)
-	testing.expect_value(t, updates_until_done(co.start(mixed), 1.0 / 25.0), 125)
+	testing.expect_value(t, updates_until_done(co.start(mixed), 1.0 / 60.0), 310)
+	testing.expect_value(t, updates_until_done(co.start(mixed), 1.0 / 25.0), 140)
 }
 
 @(test)
