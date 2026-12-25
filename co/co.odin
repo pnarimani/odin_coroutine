@@ -19,6 +19,24 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:math/ease"
 
+// Everything that co remembers between calls. You only need it for hot reloading: each build of a
+// library has globals of its own, so old and new code agree on what is running only if both use the
+// same State. The zero value is ready to use.
+//
+// Keep it with the rest of your game's state, where it does not move, and use it from one thread only.
+State :: struct {
+	using _: State_Fields,
+}
+
+// Makes this thread keep its coroutines in `state`, or in one of its own when nil.
+// Call it before anything else, and again from every build that takes over:
+//
+//	co.use_state(&app.coroutines)
+use_state :: proc(state: ^State, loc := #caller_location) {
+	assert(shared().current == nil, "co.use_state cannot be called from a coroutine", loc)
+	chosen_state = state
+}
+
 // ---------------------------------------------------------------------------
 // Starting and stopping
 // ---------------------------------------------------------------------------
@@ -54,7 +72,7 @@ stop_all :: proc(owner: rawptr) {
 	if owner == nil {
 		return
 	}
-	for s := first_scheduler; s != nil; s = s.next {
+	for s := shared().first_scheduler; s != nil; s = s.next {
 		for i in 0..<len(s.active) {
 			if c := s.active[i]; c.owner == owner && c.id != 0 {
 				end(c)
@@ -65,7 +83,7 @@ stop_all :: proc(owner: rawptr) {
 
 // Stops every coroutine on a scheduler.
 stop_everything :: proc(on: ^Scheduler = nil) {
-	s := on if on != nil else &default_scheduler
+	s := on if on != nil else &shared().default_scheduler
 	for i in 0..<len(s.active) {
 		if c := s.active[i]; c.id != 0 {
 			end(c)
@@ -99,7 +117,7 @@ DEFAULT_STACK_SIZE :: 256 * 1024
 
 // Continues every coroutine that is ready. Call it once per frame.
 update :: proc(dt: f32, on: ^Scheduler = nil, loc := #caller_location) {
-	s := on if on != nil else &default_scheduler
+	s := on if on != nil else &shared().default_scheduler
 	assert(!s.updating, "co.update was called from a coroutine on the same scheduler", loc)
 
 	s.updating = true
@@ -131,8 +149,10 @@ update :: proc(dt: f32, on: ^Scheduler = nil, loc := #caller_location) {
 // Stops every coroutine on a scheduler and frees its memory. The scheduler can be used again.
 // Handles to its coroutines must not be used afterwards.
 destroy :: proc(on: ^Scheduler = nil, loc := #caller_location) {
-	s := on if on != nil else &default_scheduler
-	assert(!s.updating && (current == nil || current.scheduler != s), "co.destroy was called from a coroutine on the same scheduler", loc)
+	s := on if on != nil else &shared().default_scheduler
+	caller := shared().current
+	is_outside := caller == nil || caller.scheduler != s
+	assert(!s.updating && is_outside, "co.destroy was called from a coroutine on the same scheduler", loc)
 	destroy_scheduler(s)
 }
 

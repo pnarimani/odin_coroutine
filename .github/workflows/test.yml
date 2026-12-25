@@ -43,6 +43,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: odin test tests -o:speed -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 
+      # Builds a library twice and hands the coroutines of one to the other.
+      - name: Test hot reloading
+        if: ${{ !cancelled() }}
+        run: odin test tests/reload -vet -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+
+      - name: Test hot reloading, optimized
+        if: ${{ !cancelled() }}
+        run: odin test tests/reload -o:speed -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+
       - name: Run the example
         if: ${{ !cancelled() }}
         run: odin run examples/cutscene
