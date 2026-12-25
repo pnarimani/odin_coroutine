@@ -79,12 +79,22 @@ Scheduler_State :: struct {
 	any_ended: bool,
 }
 
-@(thread_local) default_scheduler: Scheduler
+State_Fields :: struct {
+	default_scheduler: Scheduler,
+	first_scheduler:   ^Scheduler,
+	current:           ^Coroutine,
+	current_fiber:     ^Fiber,
+	thread_fiber:      Fiber,
+}
 
-@(thread_local) first_scheduler: ^Scheduler
-@(thread_local) current:         ^Coroutine
-@(thread_local) current_fiber:   ^Fiber
-@(thread_local) thread_fiber:    Fiber
+@(thread_local) own_state:    State
+@(thread_local) chosen_state: ^State // nil means own_state
+
+// Where this thread keeps everything that lasts between calls. Nothing else may be a global, since
+// another build of this code would not see it.
+shared :: proc "contextless" () -> ^State {
+	return chosen_state if chosen_state != nil else &own_state
+}
 
 // ---------------------------------------------------------------------------
 // Life of a coroutine: launch -> resume <-> pause -> end -> recycle
@@ -92,16 +102,16 @@ Scheduler_State :: struct {
 
 launch :: proc(call: proc(args: rawptr), args: rawptr, owner: rawptr, on: ^Scheduler, loc: runtime.Source_Code_Location) -> Handle {
 	owner, s := owner, on
-	if current != nil {
+	if parent := shared().current; parent != nil {
 		if s == nil {
-			s = current.scheduler
+			s = parent.scheduler
 		}
-		if owner == nil && !current.cleaning_up {
-			owner = current.owner
+		if owner == nil && !parent.cleaning_up {
+			owner = parent.owner
 		}
 	}
 	if s == nil {
-		s = &default_scheduler
+		s = &shared().default_scheduler
 	}
 	register(s)
 
@@ -129,20 +139,21 @@ launch :: proc(call: proc(args: rawptr), args: rawptr, owner: rawptr, on: ^Sched
 
 // Runs a coroutine until it pauses or returns.
 resume :: proc(c: ^Coroutine) {
-	previous       := current
-	previous_fiber := current_fiber
-	if current_fiber == nil {
-		fiber_from_thread(&thread_fiber)
-		current_fiber = &thread_fiber
+	state          := shared()
+	previous       := state.current
+	previous_fiber := state.current_fiber
+	if state.current_fiber == nil {
+		fiber_from_thread(&state.thread_fiber)
+		state.current_fiber = &state.thread_fiber
 	}
 
-	c.status      = .Running
-	c.return_to   = current_fiber
-	current       = c
-	current_fiber = &c.fiber
+	c.status            = .Running
+	c.return_to         = state.current_fiber
+	state.current       = c
+	state.current_fiber = &c.fiber
 	fiber_switch(c.return_to, &c.fiber)
-	current       = previous
-	current_fiber = previous_fiber
+	state.current       = previous
+	state.current_fiber = previous_fiber
 
 	if c.returned {
 		if c.id != 0 {
@@ -160,7 +171,7 @@ resume :: proc(c: ^Coroutine) {
 
 // The first procedure on every coroutine's stack.
 coroutine_main :: proc "c" () -> ! {
-	c := current
+	c := shared().current
 	for {
 		context = c.ctx
 		c.call(c.args)
@@ -199,9 +210,10 @@ run_cleanups :: proc(c: ^Coroutine) {
 	if c.cleaning_up {
 		return
 	}
-	previous := current
-	current   = c
-	context   = c.ctx
+	state    := shared()
+	previous := state.current
+	state.current = c
+	context       = c.ctx
 
 	c.cleaning_up = true
 	for len(c.cleanups) > 0 {
@@ -210,7 +222,7 @@ run_cleanups :: proc(c: ^Coroutine) {
 	}
 	c.cleaning_up = false
 
-	current = previous
+	state.current = previous
 }
 
 is_ready :: proc(c: ^Coroutine) -> bool {
@@ -237,8 +249,9 @@ are_done :: proc(others: Others) -> bool {
 }
 
 require_current :: proc(loc: runtime.Source_Code_Location) -> ^Coroutine {
-	assert(current != nil, "this can only be called from inside a coroutine", loc)
-	return current
+	c := shared().current
+	assert(c != nil, "this can only be called from inside a coroutine", loc)
+	return c
 }
 
 // ---------------------------------------------------------------------------
@@ -254,8 +267,9 @@ register :: proc(s: ^Scheduler) {
 	}
 	s.active.allocator = s.allocator
 	s.unused.allocator = s.allocator
-	s.next = first_scheduler
-	first_scheduler = s
+	state := shared()
+	s.next = state.first_scheduler
+	state.first_scheduler = s
 }
 
 new_coroutine :: proc(s: ^Scheduler, loc: runtime.Source_Code_Location) -> ^Coroutine {
@@ -306,7 +320,7 @@ destroy_scheduler :: proc(s: ^Scheduler) {
 	delete(s.active)
 	delete(s.unused)
 
-	for link := &first_scheduler; link^ != nil; link = &link^.next {
+	for link := &shared().first_scheduler; link^ != nil; link = &link^.next {
 		if link^ == s {
 			link^ = s.next
 			break

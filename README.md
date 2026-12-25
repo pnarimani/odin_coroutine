@@ -16,7 +16,7 @@ co.start(open_door, &door) // once
 co.update(dt)              // every frame
 ```
 
-Copy the `co` folder into your project. Try it with `odin run examples/cutscene`, and test it with `odin test tests`.
+Copy the `co` folder into your project. Try it with `odin run examples/cutscene`, and test it with `odin test tests` and `odin test tests/reload`.
 
 ## Everything there is
 
@@ -28,6 +28,7 @@ Copy the `co` folder into your project. Try it with `odin run examples/cutscene`
 | `co.is_running(handle)` | False once it has returned or been stopped. |
 | `co.fire(&signal)` | Continue everything that waits for a `co.Signal`. |
 | `co.update(dt, on)` | Continue everything that is ready. |
+| `co.use_state(&state)` | Keep everything co remembers in your own `co.State`, for hot reloading. |
 | `co.stop_everything(on)`, `co.destroy(on)` | Stop all coroutines on a scheduler; `destroy` also frees its memory. |
 
 | Only inside a coroutine | |
@@ -75,6 +76,19 @@ co.start(fade_in, &menu, on = &ui)
 if !paused do co.update(dt)
 co.update(dt, &ui)
 ```
+
+Keep coroutines running across a hot reload. Each build of your game's library has globals of its own, so give them all the same `co.State`, kept with the rest of the game's state.
+
+```odin
+App :: struct {
+	coroutines: co.State,
+	// ...
+}
+
+co.use_state(&app.coroutines) // before anything else, and again in every new build
+```
+
+A coroutine that is paused during a reload finishes on the old code, and ones started afterwards run the new code. Old libraries must stay loaded, and a change to the layout of your types or co's needs a restart.
 
 ## Things to know
 

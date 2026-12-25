@@ -119,6 +119,28 @@ waits_always_pause :: proc(t: ^testing.T) {
 }
 
 @(test)
+each_state_has_its_own_coroutines :: proc(t: ^testing.T) {
+	first, second: co.State
+	defer co.use_state(nil)
+	waits :: proc() { co.yield() }
+
+	co.use_state(&first)
+	a := co.start(waits)
+
+	co.use_state(&second)
+	defer co.destroy()
+	b := co.start(waits)
+	co.update(DT)
+	testing.expect(t, !co.is_running(b))
+	testing.expect(t, co.is_running(a))
+
+	co.use_state(&first)
+	defer co.destroy()
+	co.update(DT)
+	testing.expect(t, !co.is_running(a))
+}
+
+@(test)
 wait_until_a_condition :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
