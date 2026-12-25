@@ -1,0 +1,48 @@
+name: Test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false # One broken platform should not hide the others.
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-2022 }
+          - { name: Linux x64,   os: ubuntu-24.04 }
+          - { name: Linux ARM,   os: ubuntu-24.04-arm }
+          - { name: macOS ARM,   os: macos-latest }
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          # Pinned, because the `asm` syntax that co uses is new and may still change.
+          release: dev-2026-12
+
+      - name: Check
+        run: odin check co -no-entry-point -vet -strict-style
+
+      - name: Test
+        run: odin test tests -vet -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+
+      # Optimized builds use registers differently, which is what switching stacks depends on.
+      - name: Test, optimized
+        if: ${{ !cancelled() }}
+        run: odin test tests -o:speed -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+
+      - name: Run the example
+        if: ${{ !cancelled() }}
+        run: odin run examples/cutscene

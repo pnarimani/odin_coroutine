@@ -85,7 +85,7 @@ co.update(dt, &ui)
 
 ## Platforms
 
-Needs a compiler with `asm` templates. Developed with `dev-2026-12`.
+Needs a compiler with `asm` templates. Developed with `dev-2026-12`, which is also what [the CI](.github/workflows/test.yml) uses to test Windows, Linux and macOS on every push.
 
 | Platform | Status |
 |---|---|
