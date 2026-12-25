@@ -1,0 +1,286 @@
+/*
+Coroutines for game logic.
+
+A coroutine is a normal procedure that can pause and carry on in a later frame.
+
+	open_door :: proc(door: ^Door) {
+		play_sound(.Creak)
+		co.wait(0.5)
+		co.tween(&door.angle, 90, 1.5, .Bounce_Out)
+		play_sound(.Thud)
+	}
+
+	co.start(open_door, &door) // once
+	co.update(dt)              // every frame
+*/
+package co
+
+import "base:intrinsics"
+import "core:math/ease"
+
+// ---------------------------------------------------------------------------
+// Starting and stopping
+// ---------------------------------------------------------------------------
+
+// Refers to a started coroutine. Safe to keep after it has ended, and the zero value refers to nothing.
+Handle :: struct {
+	coroutine: ^Coroutine,
+	id:        u64,
+}
+
+// Starts a coroutine. It runs right away until its first pause, then continues in `update`.
+//
+//	co.start(blink)
+//	co.start(patrol, enemy, owner = enemy)
+//	co.start(fade_in, &menu, 0.3, on = &ui)
+//
+// Takes up to four arguments, which are copied.
+// `owner` is any pointer to group coroutines by, for `stop_all`.
+// `on` is the scheduler that updates it.
+// Inside a coroutine, both default to those of the coroutine that calls `start`.
+start :: proc{start_0, start_1, start_2, start_3, start_4}
+
+// Stops a coroutine and runs its `on_exit` cleanups. Does nothing if it has already ended.
+// A coroutine that stops itself runs on until its next pause, and ends there.
+stop :: proc(handle: Handle) {
+	if is_running(handle) {
+		end(handle.coroutine)
+	}
+}
+
+// Stops every coroutine that was started with this owner, on all of this thread's schedulers.
+stop_all :: proc(owner: rawptr) {
+	if owner == nil {
+		return
+	}
+	for s := first_scheduler; s != nil; s = s.next {
+		for i in 0..<len(s.active) {
+			if c := s.active[i]; c.owner == owner && c.id != 0 {
+				end(c)
+			}
+		}
+	}
+}
+
+// Stops every coroutine on a scheduler.
+stop_everything :: proc(on: ^Scheduler = nil) {
+	s := on if on != nil else &default_scheduler
+	for i in 0..<len(s.active) {
+		if c := s.active[i]; c.id != 0 {
+			end(c)
+		}
+	}
+}
+
+// True until the coroutine returns or is stopped.
+@(require_results)
+is_running :: proc(handle: Handle) -> bool {
+	return handle.id != 0 && handle.coroutine.id == handle.id
+}
+
+// ---------------------------------------------------------------------------
+// Updating
+// ---------------------------------------------------------------------------
+
+// Runs a group of coroutines on its own clock. The zero value is ready to use.
+// Do not move or copy it once it is in use, and use it from one thread only.
+//
+// You only need this for a second clock, such as a menu that animates while the game is paused.
+// Wherever a scheduler is optional, leaving it out means the default one. Each thread has its own.
+Scheduler :: struct {
+	stack_size: int,       // Bytes per coroutine. 0 means DEFAULT_STACK_SIZE.
+	allocator:  Allocator, // For bookkeeping. Unset means the heap allocator.
+	using _:    Scheduler_State,
+}
+
+// Memory is only used for the part of a stack that a coroutine touches.
+DEFAULT_STACK_SIZE :: 256 * 1024
+
+// Continues every coroutine that is ready. Call it once per frame.
+update :: proc(dt: f32, on: ^Scheduler = nil, loc := #caller_location) {
+	s := on if on != nil else &default_scheduler
+	assert(!s.updating, "co.update was called from a coroutine on the same scheduler", loc)
+
+	s.updating = true
+	s.dt       = dt
+	s.time    += f64(dt)
+
+	// Coroutines started during this loop have already had their turn, so they are not visited.
+	for i in 0..<len(s.active) {
+		if c := s.active[i]; is_ready(c) {
+			resume(c)
+		}
+	}
+
+	// Coroutines waiting for one that just ended continue in the same frame.
+	for s.any_ended {
+		s.any_ended = false
+		for i in 0..<len(s.active) {
+			c := s.active[i]
+			if _, waits_for_others := c.waiting.(Others); waits_for_others && is_ready(c) {
+				resume(c)
+			}
+		}
+	}
+
+	recycle_ended(s)
+	s.updating = false
+}
+
+// Stops every coroutine on a scheduler and frees its memory. The scheduler can be used again.
+// Handles to its coroutines must not be used afterwards.
+destroy :: proc(on: ^Scheduler = nil, loc := #caller_location) {
+	s := on if on != nil else &default_scheduler
+	assert(!s.updating && (current == nil || current.scheduler != s), "co.destroy was called from a coroutine on the same scheduler", loc)
+	destroy_scheduler(s)
+}
+
+// ---------------------------------------------------------------------------
+// Inside a coroutine: pausing
+//
+// These can be called from any procedure, however deeply nested, as long as a coroutine is running.
+// ---------------------------------------------------------------------------
+
+// Pauses until the next update.
+//
+//	for !door.is_open do co.yield()
+yield :: proc(loc := #caller_location) {
+	pause(Next_Update{}, loc)
+}
+
+// Pauses for a number of seconds, and always at least until the next update.
+// Consecutive waits do not drift: ten waits of 0.1 take one second at any frame rate.
+wait :: proc(seconds: f32, loc := #caller_location) {
+	self    := require_current(loc)
+	wake_at := self.scheduler.time + f64(seconds) - take_overshoot(self, seconds)
+	pause(Timer{wake_at}, loc)
+	self.overshoot = self.scheduler.time - wake_at
+}
+
+// Pauses for a number of updates.
+wait_frames :: proc(count: int, loc := #caller_location) {
+	for _ in 0..<count {
+		pause(Next_Update{}, loc)
+	}
+}
+
+// Pauses until `condition(arg)` is true. Checks right away, then once per update.
+wait_until :: proc(condition: proc(arg: $T) -> bool, arg: T, loc := #caller_location) {
+	for !condition(arg) {
+		pause(Next_Update{}, loc)
+	}
+}
+
+// Pauses until a signal is fired or another coroutine has ended.
+//
+//	co.wait_for(&boss.died)
+//	pressed := co.wait_for(&jump_pressed, timeout = 2)
+//	co.wait_for(handle)
+wait_for :: proc{wait_for_signal, wait_for_handle}
+
+// Pauses until all of these coroutines have ended.
+// If the calling coroutine is stopped meanwhile, they are stopped too.
+//
+//	co.wait_all(
+//		co.start(walk_to, hero, door),
+//		co.start(walk_to, friend, door),
+//	)
+wait_all :: proc(handles: ..Handle, loc := #caller_location) {
+	if others := (Others{handles = handles, stop_with_me = true}); !are_done(others) {
+		pause(others, loc)
+	}
+}
+
+// Pauses until the first of these coroutines has ended, stops the rest, and returns the first one's index.
+// If the calling coroutine is stopped meanwhile, they are all stopped.
+//
+//	winner := co.race(
+//		co.start(wait_for_answer, &dialog),
+//		co.timer(10),
+//	)
+race :: proc(handles: ..Handle, loc := #caller_location) -> (winner: int) {
+	if others := (Others{handles = handles, just_one = true, stop_with_me = true}); !are_done(others) {
+		pause(others, loc)
+	}
+	winner = -1
+	for handle, i in handles {
+		if winner == -1 && !is_running(handle) {
+			winner = i
+		}
+		stop(handle)
+	}
+	return
+}
+
+// Starts a coroutine that only waits. Gives a `race` a time limit, or a `wait_all` a minimum time.
+timer :: proc(seconds: f32, loc := #caller_location) -> Handle {
+	require_current(loc)
+	return start(proc(seconds: f32) { wait(seconds) }, seconds)
+}
+
+// Moves a value to a target over time. Works on floats and arrays of floats.
+//
+//	co.tween(&camera.zoom, 2, 0.5)
+//	co.tween(&enemy.pos, [2]f32{100, 40}, 1, .Cubic_In_Out)
+tween :: proc(value: ^$T, target: T, seconds: f32, curve := ease.Ease.Linear, loc := #caller_location)
+	where intrinsics.type_is_float(T) || (intrinsics.type_is_array(T) && intrinsics.type_is_float(intrinsics.type_elem_type(T))) {
+	self    := require_current(loc)
+	from    := value^
+	elapsed := take_overshoot(self, seconds)
+
+	for elapsed + TIME_TOLERANCE < f64(seconds) {
+		amount := ease.ease(curve, f32(elapsed) / seconds)
+		when intrinsics.type_is_array(T) {
+			value^ = from + (target - from) * intrinsics.type_elem_type(T)(amount)
+		} else {
+			value^ = from + (target - from) * T(amount)
+		}
+		pause(Next_Update{}, loc)
+		elapsed += f64(self.scheduler.dt)
+	}
+
+	value^ = target
+	self.overshoot = elapsed - f64(seconds)
+}
+
+// ---------------------------------------------------------------------------
+// Inside a coroutine: everything else
+// ---------------------------------------------------------------------------
+
+// The `dt` that was passed to the current update.
+@(require_results)
+delta_time :: proc(loc := #caller_location) -> f32 {
+	return require_current(loc).scheduler.dt
+}
+
+// The handle of the running coroutine.
+@(require_results)
+self :: proc(loc := #caller_location) -> Handle {
+	c := require_current(loc)
+	return {c, c.id}
+}
+
+// Registers a cleanup to run when this coroutine ends, whether it returns or is stopped.
+// Cleanups run in reverse order, cannot pause, and must not be given a pointer to a local variable.
+//
+// Use this rather than `defer`: a stopped coroutine never reaches the end of its scopes.
+//
+//	game.input_locked = true
+//	co.on_exit(unlock_input, game)
+on_exit :: proc{on_exit_0, on_exit_1}
+
+// ---------------------------------------------------------------------------
+// Signals
+// ---------------------------------------------------------------------------
+
+// Lets coroutines wait for something to happen. The zero value is ready to use.
+// It must stay in memory while coroutines wait for it.
+Signal :: struct {
+	times_fired: u64,
+}
+
+// Continues every coroutine that is waiting for this signal, at the latest in the next update.
+// It is not remembered: a coroutine that starts waiting afterwards waits for the next one.
+fire :: proc(signal: ^Signal) {
+	signal.times_fired += 1
+}

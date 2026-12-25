@@ -1,0 +1,96 @@
+# co: coroutines for Odin games
+
+A coroutine is a normal procedure that can pause and carry on in a later frame.
+
+```odin
+import "co"
+
+open_door :: proc(door: ^Door) {
+	play_sound(.Creak)
+	co.wait(0.5)
+	co.tween(&door.angle, 90, 1.5, .Bounce_Out)
+	play_sound(.Thud)
+}
+
+co.start(open_door, &door) // once
+co.update(dt)              // every frame
+```
+
+Copy the `co` folder into your project. Try it with `odin run examples/cutscene`, and test it with `odin test tests`.
+
+## Everything there is
+
+| Outside or inside a coroutine | |
+|---|---|
+| `co.start(p, args..., owner, on)` | Start a coroutine with up to four arguments. It runs right away until its first pause. |
+| `co.stop(handle)` | Stop one. |
+| `co.stop_all(owner)` | Stop everything started with this owner, such as an enemy that died. |
+| `co.is_running(handle)` | False once it has returned or been stopped. |
+| `co.fire(&signal)` | Continue everything that waits for a `co.Signal`. |
+| `co.update(dt, on)` | Continue everything that is ready. |
+| `co.stop_everything(on)`, `co.destroy(on)` | Stop all coroutines on a scheduler; `destroy` also frees its memory. |
+
+| Only inside a coroutine | |
+|---|---|
+| `co.yield()` | Pause until the next update. |
+| `co.wait(seconds)`, `co.wait_frames(count)` | Pause for a while. |
+| `co.wait_until(condition, arg)` | Pause until a procedure returns true. |
+| `co.wait_for(&signal, timeout)`, `co.wait_for(handle)` | Pause until a signal is fired or a coroutine ends. |
+| `co.wait_all(handles...)` | Run several together, and continue when all have ended. |
+| `co.race(handles...)` | Continue when the first ends, stop the rest, and return its index. |
+| `co.timer(seconds)` | A coroutine that only waits, as a time limit in a `race`. |
+| `co.tween(&value, target, seconds, curve)` | Move a float or an array of floats over time. |
+| `co.on_exit(cleanup, arg)` | Run a cleanup when this coroutine returns or is stopped. |
+| `co.delta_time()`, `co.self()` | The current `dt`, and this coroutine's handle. |
+
+## Recipes
+
+Tie coroutines to an enemy. Coroutines they start get the same owner.
+
+```odin
+co.start(patrol, enemy, owner = enemy)
+co.start(blink,  enemy, owner = enemy)
+
+co.stop_all(enemy) // when it dies
+```
+
+Give the player ten seconds to answer.
+
+```odin
+winner := co.race(
+	co.start(wait_for_answer, &dialog),
+	co.timer(10),
+)
+if winner == 1 do say("Too slow!")
+```
+
+Keep menus moving while the game is paused.
+
+```odin
+ui: co.Scheduler // global, or somewhere else that does not move
+
+co.start(fade_in, &menu, on = &ui)
+
+if !paused do co.update(dt)
+co.update(dt, &ui)
+```
+
+## Things to know
+
+- **Use `co.on_exit` rather than `defer` for anything that must happen.** A stopped coroutine never reaches the end of its scopes, so its `defer` statements do not run.
+- **Do not keep temporary memory across a pause.** If you call `free_all(context.temp_allocator)` every frame, whatever a coroutine allocated there is gone when it continues.
+- **Do not free something that a coroutine still uses.** Give it an owner, and call `stop_all` first.
+- **Each thread has its own coroutines.** Start and update them on the same one.
+- **Stacks are 256 KB.** Only the part that is used takes up memory. Set `stack_size` on a scheduler to change it. Overflowing a stack crashes right away.
+
+## Platforms
+
+Needs a compiler with `asm` templates. Developed with `dev-2026-12`.
+
+| Platform | Status |
+|---|---|
+| macOS, ARM and x64 | All tests pass (x64 through Rosetta) |
+| iOS, Android, 64-bit ARM | Smoke test passes on the simulator and the emulator |
+| Linux, x64 and ARM | Compiles, not run yet |
+| Windows, x64 | Type-checks, not run yet |
+| Web | Not supported, since WebAssembly cannot switch stacks |
