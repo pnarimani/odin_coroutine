@@ -43,11 +43,12 @@ load_two_builds :: proc(t: ^testing.T) -> (old, new: Game, ok: bool) {
 			fmt.tprintf("-out:%s", path), OWN_GLOBALS,
 			"-o:speed" if ODIN_OPTIMIZATION_MODE == .Speed else "-o:minimal",
 		}
-		state, _, errors, run_err := os.process_exec({command = command}, context.temp_allocator)
+		state, output, errors, run_err := os.process_exec({command = command}, context.temp_allocator)
 		testing.expect_value(t, run_err, nil) or_return
 		testing.expectf(t, state.success, "the game does not build:\n%s", string(errors)) or_return
+		testing.expectf(t, os.exists(path), "the build left no library at %s:\n%s%s", path, string(output), string(errors)) or_return
 		count, _ := dynlib.initialize_symbols(build, path, "game_")
-		testing.expectf(t, count == 8, "%s does not load: %s", path, dynlib.last_error()) or_return
+		testing.expectf(t, count == 8, "%s: found %d of 8 procedures, %s", path, count, dynlib.last_error()) or_return
 	}
 	return old, new, true
 }
