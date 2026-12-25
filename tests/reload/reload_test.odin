@@ -18,13 +18,14 @@ Game :: struct {
 	close:      proc(app: rawptr),
 }
 
-// Without these, the builds would share their globals, and the tests would prove nothing.
+// Without this, the builds would share their globals, and the tests would prove nothing.
+// A Windows DLL always has its own.
 when ODIN_OS == .Darwin {
-	OWN_GLOBALS :: "-extra-linker-flags:-Wl,-exported_symbol,_game_*"
+	OWN_GLOBALS :: []string{"-extra-linker-flags:-Wl,-exported_symbol,_game_*"}
 } else when ODIN_OS == .Windows {
-	OWN_GLOBALS :: "-extra-linker-flags:" // A DLL always has its own.
+	OWN_GLOBALS :: []string{}
 } else {
-	OWN_GLOBALS :: "-extra-linker-flags:-Wl,-Bsymbolic"
+	OWN_GLOBALS :: []string{"-extra-linker-flags:-Wl,-Bsymbolic"}
 }
 
 // Builds the game twice, so that the two have code and globals of their own, as before and after
@@ -38,12 +39,12 @@ load_two_builds :: proc(t: ^testing.T) -> (old, new: Game, ok: bool) {
 		name := fmt.tprintf("%d.%s", i, dynlib.LIBRARY_FILE_EXTENSION)
 		path, path_err := os.join_path({folder, name}, context.temp_allocator)
 		testing.expect_value(t, path_err, nil) or_return
-		command := []string{
-			ODIN_ROOT + "odin", "build", #directory + "game", "-build-mode:dll",
-			fmt.tprintf("-out:%s", path), OWN_GLOBALS,
-			"-o:speed" if ODIN_OPTIMIZATION_MODE == .Speed else "-o:minimal",
-		}
-		state, output, errors, run_err := os.process_exec({command = command}, context.temp_allocator)
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, ODIN_ROOT + "odin", "build", #directory + "game", "-build-mode:dll")
+		append(&command, fmt.tprintf("-out:%s", path))
+		append(&command, "-o:speed" if ODIN_OPTIMIZATION_MODE == .Speed else "-o:minimal")
+		append(&command, ..OWN_GLOBALS)
+		state, output, errors, run_err := os.process_exec({command = command[:]}, context.temp_allocator)
 		testing.expect_value(t, run_err, nil) or_return
 		testing.expectf(t, state.success, "the game does not build:\n%s", string(errors)) or_return
 		testing.expectf(t, os.exists(path), "the build left no library at %s:\n%s%s", path, string(output), string(errors)) or_return
