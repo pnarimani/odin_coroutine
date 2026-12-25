@@ -91,6 +91,6 @@ Needs a compiler with `asm` templates. Developed with `dev-2026-12`, which is al
 |---|---|
 | macOS, ARM and x64 | All tests pass (x64 through Rosetta) |
 | iOS, Android, 64-bit ARM | Smoke test passes on the simulator and the emulator |
-| Linux, x64 and ARM | Compiles, not run yet |
-| Windows, x64 | Type-checks, not run yet |
+| Linux, x64 and ARM | All tests pass |
+| Windows, x64 | All tests pass |
 | Web | Not supported, since WebAssembly cannot switch stacks |
