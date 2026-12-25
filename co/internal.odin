@@ -8,6 +8,8 @@ Allocator :: runtime.Allocator
 // Absorbs rounding, so that ten updates of 0.1 are enough for a wait of 1.
 TIME_TOLERANCE :: 1e-5
 
+ARENA_BLOCK_SIZE :: 16 * 1024
+
 Coroutine :: struct {
 	id:        u64, // 0 once ended, which is what makes handles to it stale.
 	scheduler: ^Scheduler,
@@ -27,6 +29,7 @@ Coroutine :: struct {
 	waiting:   Waiting,
 	overshoot: f64, // How late the last wait or tween ended. The next one makes up for it.
 	cleanups:  [dynamic]Cleanup,
+	arena:     runtime.Arena, // For `allocator`. Takes no memory until it is used.
 }
 
 Status :: enum {
@@ -266,6 +269,8 @@ new_coroutine :: proc(s: ^Scheduler, loc: runtime.Source_Code_Location) -> ^Coro
 	assert(c != nil, "out of memory for a coroutine", loc)
 	c.scheduler = s
 	c.cleanups.allocator = s.allocator
+	c.arena.backing_allocator  = s.allocator
+	c.arena.minimum_block_size = ARENA_BLOCK_SIZE
 	ok := fiber_create(&c.fiber, s.stack_size if s.stack_size > 0 else DEFAULT_STACK_SIZE)
 	assert(ok, "out of memory for a coroutine stack", loc)
 	return c
@@ -279,6 +284,8 @@ recycle_ended :: proc(s: ^Scheduler) {
 			kept += 1
 			continue
 		}
+		// Not done in `end`, since a coroutine that stops itself runs on until its next pause.
+		runtime.arena_free_all(&c.arena)
 		if !c.returned {
 			fiber_reset(&c.fiber)
 		}
@@ -299,6 +306,7 @@ destroy_scheduler :: proc(s: ^Scheduler) {
 	for c in s.unused {
 		fiber_destroy(&c.fiber)
 		delete(c.cleanups)
+		runtime.arena_destroy(&c.arena)
 		free(c, s.allocator)
 	}
 	delete(s.active)

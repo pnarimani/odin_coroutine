@@ -387,6 +387,55 @@ memory_is_freed_and_stacks_are_reused :: proc(t: ^testing.T) {
 	co.destroy(&s)
 }
 
+@(test)
+its_allocator_lives_as_long_as_the_coroutine :: proc(t: ^testing.T) {
+	// The test runner reports anything that context.allocator leaks.
+	s := co.Scheduler{allocator = context.allocator}
+	defer co.destroy(&s)
+	sum: int
+
+	body :: proc(sum: ^int, stop_itself, forever: bool) {
+		Data :: struct { sum: ^int, numbers: [dynamic]int }
+		data := new(Data, co.allocator())
+		assert(data.sum == nil && data.numbers == nil, "recycled memory must be zeroed")
+		data.sum = sum
+		data.numbers.allocator = co.allocator()
+		co.on_exit(proc(data: ^Data) {
+			for n in data.numbers { data.sum^ += n }
+		}, data)
+
+		for i in 0..<5000 {
+			append(&data.numbers, 1)
+			if i % 1000 == 0 { co.yield() }
+		}
+		if stop_itself {
+			co.stop(co.self())
+			// Still running, so the memory must still be there.
+			append(&data.numbers, 1)
+			assert(len(data.numbers) == 5001 && data.numbers[4999] == 1)
+			co.yield()
+		}
+		for forever { co.yield() }
+	}
+
+	for _ in 0..<3 {
+		sum = 0
+		returns     := co.start(body, &sum, false, false, on = &s)
+		stops_self  := co.start(body, &sum, true,  false, on = &s)
+		is_stopped  := co.start(body, &sum, false, true,  on = &s)
+		for _ in 0..<10 { co.update(DT, &s) }
+		testing.expect(t, !co.is_running(returns) && !co.is_running(stops_self))
+		co.stop(is_stopped)
+		testing.expect_value(t, sum, 15000)
+		co.update(DT, &s)
+		for c in s.unused {
+			testing.expect_value(t, c.arena.total_used, 0)
+			testing.expect(t, c.arena.curr_block == nil || c.arena.curr_block.prev == nil)
+		}
+	}
+	co.start(body, &sum, false, true, on = &s) // Left for destroy to free.
+}
+
 // Keeps many values alive across switches, so that the compiler puts them in every register it has.
 @(test)
 registers_survive_a_switch :: proc(t: ^testing.T) {

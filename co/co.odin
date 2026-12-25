@@ -16,6 +16,7 @@ A coroutine is a normal procedure that can pause and carry on in a later frame.
 package co
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:math/ease"
 
 // ---------------------------------------------------------------------------
@@ -258,6 +259,18 @@ delta_time :: proc(loc := #caller_location) -> f32 {
 self :: proc(loc := #caller_location) -> Handle {
 	c := require_current(loc)
 	return {c, c.id}
+}
+
+// Allocates memory that lives as long as this coroutine. It is all freed at once, after the coroutine
+// has returned or been stopped and its cleanups have run, so there is nothing to delete.
+//
+//	path := find_path(enemy, co.allocator())
+//
+// Do not give the memory to anything that lives longer. A coroutine that loops forever should not
+// allocate from it on every pass, since nothing is freed until it ends.
+@(require_results)
+allocator :: proc(loc := #caller_location) -> Allocator {
+	return runtime.arena_allocator(&require_current(loc).arena)
 }
 
 // Registers a cleanup to run when this coroutine ends, whether it returns or is stopped.

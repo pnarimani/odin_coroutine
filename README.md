@@ -41,6 +41,7 @@ Copy the `co` folder into your project. Try it with `odin run examples/cutscene`
 | `co.timer(seconds)` | A coroutine that only waits, as a time limit in a `race`. |
 | `co.tween(&value, target, seconds, curve)` | Move a float or an array of floats over time. |
 | `co.on_exit(cleanup, arg)` | Run a cleanup when this coroutine returns or is stopped. |
+| `co.allocator()` | Allocate memory that is freed when this coroutine ends. |
 | `co.delta_time()`, `co.self()` | The current `dt`, and this coroutine's handle. |
 
 ## Recipes
@@ -78,7 +79,7 @@ co.update(dt, &ui)
 ## Things to know
 
 - **Use `co.on_exit` rather than `defer` for anything that must happen.** A stopped coroutine never reaches the end of its scopes, so its `defer` statements do not run.
-- **Do not keep temporary memory across a pause.** If you call `free_all(context.temp_allocator)` every frame, whatever a coroutine allocated there is gone when it continues.
+- **Do not keep temporary memory across a pause.** If you call `free_all(context.temp_allocator)` every frame, whatever a coroutine allocated there is gone when it continues. Use `co.allocator()` instead.
 - **Do not free something that a coroutine still uses.** Give it an owner, and call `stop_all` first.
 - **Each thread has its own coroutines.** Start and update them on the same one.
 - **Stacks are 256 KB.** Only the part that is used takes up memory. Set `stack_size` on a scheduler to change it. Overflowing a stack crashes right away.
