@@ -108,13 +108,16 @@ is_running :: proc(handle: Handle) -> bool {
 // You only need this for a second clock, such as a menu that animates while the game is paused.
 // Wherever a scheduler is optional, leaving it out means the default one. Each thread has its own.
 Scheduler :: struct {
-	stack_size: int,       // Bytes per coroutine. 0 means DEFAULT_STACK_SIZE.
+	stack_size: int,       // Bytes per coroutine. 0 means DEFAULT_STACK_SIZE. Set it before starting any.
 	allocator:  Allocator, // For bookkeeping. Unset means the heap allocator.
 	using _:    Scheduler_State,
 }
 
+// Bytes per coroutine of every scheduler that does not set its own `stack_size`, the default one
+// included. A build changes it with -define:CO_DEFAULT_STACK_SIZE=524288.
 // Memory is only used for the part of a stack that a coroutine touches.
-DEFAULT_STACK_SIZE :: 256 * 1024
+DEFAULT_STACK_SIZE :: #config(CO_DEFAULT_STACK_SIZE, 256 * 1024)
+#assert(DEFAULT_STACK_SIZE >= 16 * 1024, "CO_DEFAULT_STACK_SIZE is in bytes, at least 16 KiB")
 
 // Continues every coroutine that is ready. Call it once per frame.
 update :: proc(dt: f32, on: ^Scheduler = nil, loc := #caller_location) {
