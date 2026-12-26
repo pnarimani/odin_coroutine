@@ -2,7 +2,9 @@ package tests
 
 // Run with: odin test tests
 
+import "base:intrinsics"
 import "core:math"
+import "core:mem"
 import "core:testing"
 import co "../co"
 
@@ -497,4 +499,50 @@ nested_calls_can_pause :: proc(t: ^testing.T) {
 	h := co.start(proc(r: ^int) { r^ = depth(200) }, &result)
 	testing.expect_value(t, updates_until_done(h), 201)
 	testing.expect_value(t, result, 200)
+}
+
+// The arena makes sure that what the scheduler frees is used again at once.
+@(test)
+old_handles_stay_ended_after_destroy :: proc(t: ^testing.T) {
+	buffer: [64 * 1024]byte
+	arena: mem.Arena
+	mem.arena_init(&arena, buffer[:])
+	first := co.Scheduler{allocator = mem.arena_allocator(&arena)}
+	second: co.Scheduler
+	defer co.destroy(&first)
+	defer co.destroy(&second)
+
+	old := co.start(proc() { co.yield() }, on = &first)
+	co.destroy(&first)
+	mem.arena_free_all(&arena)
+	testing.expect(t, !co.is_running(old))
+
+	later := [2]co.Handle {
+		co.start(proc() { co.yield() }, on = &first),
+		co.start(proc() { co.yield() }, on = &second),
+	}
+	testing.expect(t, !co.is_running(old), "the old handle refers to a later coroutine")
+	co.stop(old)
+	testing.expect(t, co.is_running(later[0]), "the old handle stopped a later coroutine")
+	testing.expect(t, co.is_running(later[1]), "the old handle stopped a later coroutine")
+}
+
+// Writes at least `bytes` of the stack it runs on.
+use_stack :: proc(bytes: int) -> int {
+	frame: [1024]u8
+	intrinsics.volatile_store(&frame[0], 1)
+	if bytes <= len(frame) do return int(intrinsics.volatile_load(&frame[0]))
+	below := use_stack(bytes - len(frame))
+	return below + int(intrinsics.volatile_load(&frame[0]))
+}
+
+// Overflows, and so crashes, if the stack is smaller than the build asked for.
+@(test)
+stacks_have_the_default_size :: proc(t: ^testing.T) {
+	defer co.destroy()
+	s: State
+	co.start(proc(s: ^State) {
+		s.a = use_stack(co.DEFAULT_STACK_SIZE / 4 * 3)
+	}, &s)
+	testing.expect(t, s.a > 0)
 }

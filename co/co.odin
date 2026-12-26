@@ -41,7 +41,8 @@ use_state :: proc(state: ^State, loc := #caller_location) {
 // Starting and stopping
 // ---------------------------------------------------------------------------
 
-// Refers to a started coroutine. Safe to keep after it has ended, and the zero value refers to nothing.
+// Refers to a started coroutine. Safe to keep after it has ended or its scheduler was destroyed, and
+// the zero value refers to nothing.
 Handle :: struct {
 	coroutine: ^Coroutine,
 	id:        u64,
@@ -107,13 +108,16 @@ is_running :: proc(handle: Handle) -> bool {
 // You only need this for a second clock, such as a menu that animates while the game is paused.
 // Wherever a scheduler is optional, leaving it out means the default one. Each thread has its own.
 Scheduler :: struct {
-	stack_size: int,       // Bytes per coroutine. 0 means DEFAULT_STACK_SIZE.
+	stack_size: int,       // Bytes per coroutine. 0 means DEFAULT_STACK_SIZE. Set it before starting any.
 	allocator:  Allocator, // For bookkeeping. Unset means the heap allocator.
 	using _:    Scheduler_State,
 }
 
+// Bytes per coroutine of every scheduler that does not set its own `stack_size`, the default one
+// included. A build changes it with -define:CO_DEFAULT_STACK_SIZE=524288.
 // Memory is only used for the part of a stack that a coroutine touches.
-DEFAULT_STACK_SIZE :: 256 * 1024
+DEFAULT_STACK_SIZE :: #config(CO_DEFAULT_STACK_SIZE, 256 * 1024)
+#assert(DEFAULT_STACK_SIZE >= 16 * 1024, "CO_DEFAULT_STACK_SIZE is in bytes, at least 16 KiB")
 
 // Continues every coroutine that is ready. Call it once per frame.
 update :: proc(dt: f32, on: ^Scheduler = nil, loc := #caller_location) {
@@ -147,7 +151,7 @@ update :: proc(dt: f32, on: ^Scheduler = nil, loc := #caller_location) {
 }
 
 // Stops every coroutine on a scheduler and frees its memory. The scheduler can be used again.
-// Handles to its coroutines must not be used afterwards.
+// Handles to its coroutines may be kept: they are those of ended coroutines.
 destroy :: proc(on: ^Scheduler = nil, loc := #caller_location) {
 	s := on if on != nil else &shared().default_scheduler
 	caller := shared().current
