@@ -3,6 +3,7 @@ package tests
 // Run with: odin test tests
 
 import "core:math"
+import "core:mem"
 import "core:testing"
 import co "../co"
 
@@ -497,4 +498,30 @@ nested_calls_can_pause :: proc(t: ^testing.T) {
 	h := co.start(proc(r: ^int) { r^ = depth(200) }, &result)
 	testing.expect_value(t, updates_until_done(h), 201)
 	testing.expect_value(t, result, 200)
+}
+
+// The arena makes sure that what the scheduler frees is used again at once.
+@(test)
+old_handles_stay_ended_after_destroy :: proc(t: ^testing.T) {
+	buffer: [64 * 1024]byte
+	arena: mem.Arena
+	mem.arena_init(&arena, buffer[:])
+	first := co.Scheduler{allocator = mem.arena_allocator(&arena)}
+	second: co.Scheduler
+	defer co.destroy(&first)
+	defer co.destroy(&second)
+
+	old := co.start(proc() { co.yield() }, on = &first)
+	co.destroy(&first)
+	mem.arena_free_all(&arena)
+	testing.expect(t, !co.is_running(old))
+
+	later := [2]co.Handle {
+		co.start(proc() { co.yield() }, on = &first),
+		co.start(proc() { co.yield() }, on = &second),
+	}
+	testing.expect(t, !co.is_running(old), "the old handle refers to a later coroutine")
+	co.stop(old)
+	testing.expect(t, co.is_running(later[0]), "the old handle stopped a later coroutine")
+	testing.expect(t, co.is_running(later[1]), "the old handle stopped a later coroutine")
 }

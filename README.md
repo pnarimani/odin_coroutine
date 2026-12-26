@@ -97,6 +97,7 @@ A coroutine that is paused during a reload finishes on the old code, and ones st
 - **Do not keep temporary memory across a pause.** If you call `free_all(context.temp_allocator)` every frame, whatever a coroutine allocated there is gone when it continues. Use `co.allocator()` instead.
 - **Do not free something that a coroutine still uses.** Give it an owner, and call `stop_all` first.
 - **Each thread has its own coroutines.** Start and update them on the same one.
+- **Handles may be kept for any length of time**, also after `co.destroy`. For that, `destroy` frees the stacks but keeps a small record for each coroutine, which the next one reuses. There are never more records than the most coroutines you had at once.
 - **Stacks are 256 KB.** Only the part that is used takes up memory. Set `stack_size` on a scheduler to change it. Overflowing a stack crashes right away.
 
 ## Platforms

@@ -72,7 +72,6 @@ Scheduler_State :: struct {
 	next:      ^Scheduler, // In the thread's list of schedulers.
 	active:    [dynamic]^Coroutine,
 	unused:    [dynamic]^Coroutine,
-	last_id:   u64,
 	time:      f64,
 	dt:        f32,
 	updating:  bool,
@@ -85,6 +84,8 @@ State_Fields :: struct {
 	current:           ^Coroutine,
 	current_fiber:     ^Fiber,
 	thread_fiber:      Fiber,
+	spare:             [dynamic]^Coroutine, // Records of destroyed schedulers, see `new_record`.
+	last_id:           u64, // Of all schedulers, so that no id is given twice.
 }
 
 @(thread_local) own_state:    State
@@ -122,8 +123,8 @@ launch :: proc(call: proc(args: rawptr), args: rawptr, owner: rawptr, on: ^Sched
 		c = new_coroutine(s, loc)
 	}
 
-	s.last_id  += 1
-	c.id        = s.last_id
+	shared().last_id += 1
+	c.id        = shared().last_id
 	c.owner     = owner
 	c.ctx       = context
 	c.call      = call
@@ -272,9 +273,30 @@ register :: proc(s: ^Scheduler) {
 	state.first_scheduler = s
 }
 
-new_coroutine :: proc(s: ^Scheduler, loc: runtime.Source_Code_Location) -> ^Coroutine {
-	c := new(Coroutine, s.allocator)
+// A handle points at the record of its coroutine and may be kept for any length of time, so records
+// are never freed: those of a destroyed scheduler wait for the next coroutine. They are on the heap,
+// since a scheduler's own allocator may be given up together with it.
+new_record :: proc(loc: runtime.Source_Code_Location) -> ^Coroutine {
+	state := shared()
+	if len(state.spare) > 0 {
+		return pop(&state.spare)
+	}
+	c := new(Coroutine, runtime.heap_allocator())
 	assert(c != nil, "out of memory for a coroutine", loc)
+	return c
+}
+
+retire_record :: proc(c: ^Coroutine) {
+	state := shared()
+	if state.spare.allocator.procedure == nil {
+		state.spare.allocator = runtime.heap_allocator()
+	}
+	c^ = {} // Its id is now that of no handle.
+	append(&state.spare, c)
+}
+
+new_coroutine :: proc(s: ^Scheduler, loc: runtime.Source_Code_Location) -> ^Coroutine {
+	c := new_record(loc)
 	c.scheduler = s
 	c.cleanups.allocator = s.allocator
 	c.arena.backing_allocator  = s.allocator
@@ -315,7 +337,7 @@ destroy_scheduler :: proc(s: ^Scheduler) {
 		fiber_destroy(&c.fiber)
 		delete(c.cleanups)
 		runtime.arena_destroy(&c.arena)
-		free(c, s.allocator)
+		retire_record(c)
 	}
 	delete(s.active)
 	delete(s.unused)

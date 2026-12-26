@@ -41,7 +41,8 @@ use_state :: proc(state: ^State, loc := #caller_location) {
 // Starting and stopping
 // ---------------------------------------------------------------------------
 
-// Refers to a started coroutine. Safe to keep after it has ended, and the zero value refers to nothing.
+// Refers to a started coroutine. Safe to keep after it has ended or its scheduler was destroyed, and
+// the zero value refers to nothing.
 Handle :: struct {
 	coroutine: ^Coroutine,
 	id:        u64,
@@ -147,7 +148,7 @@ update :: proc(dt: f32, on: ^Scheduler = nil, loc := #caller_location) {
 }
 
 // Stops every coroutine on a scheduler and frees its memory. The scheduler can be used again.
-// Handles to its coroutines must not be used afterwards.
+// Handles to its coroutines may be kept: they are those of ended coroutines.
 destroy :: proc(on: ^Scheduler = nil, loc := #caller_location) {
 	s := on if on != nil else &shared().default_scheduler
 	caller := shared().current
