@@ -20,26 +20,23 @@ Coroutine :: struct {
 	call: proc(args: rawptr),
 	args: rawptr,
 
-	fiber:       Fiber,
-	return_to:   ^Fiber, // Whoever resumed this coroutine.
-	status:      Status,
-	returned:    bool,   // `call` ran to its end, so the fiber can be reused as it is.
-	cleaning_up: bool,
+	fiber:          Fiber,
+	return_to:      ^Fiber, // Whoever resumed this coroutine.
+	status:         Status,
+	returned:       bool,   // `call` ran to its end.
+	refused_pauses: int,    // Since it was stopped.
 
-	waiting:  Waiting,
-	cleanups: [dynamic]Cleanup,
-	arena:    runtime.Arena, // For `allocator`. Takes no memory until it is used.
+	waiting: Waiting,
+	arena:   runtime.Arena, // For `allocator`. Takes no memory until it is used.
 }
+
+// A stopped coroutine that tries to pause this often is not returning.
+MAX_REFUSED_PAUSES :: 10_000
 
 Status :: enum {
 	Ended,
 	Paused,
 	Running, // Including when it is itself waiting for a coroutine it resumed.
-}
-
-Cleanup :: struct {
-	call: proc(arg: rawptr),
-	arg:  rawptr,
 }
 
 // What a paused coroutine is waiting for.
@@ -107,7 +104,8 @@ launch :: proc(call: proc(args: rawptr), args: rawptr, owner: rawptr, on: ^Sched
 		if s == nil {
 			s = parent.scheduler
 		}
-		if owner == nil && !parent.cleaning_up {
+		// What a stopped coroutine starts in a `defer` is not part of what is being stopped.
+		if owner == nil && parent.id != 0 {
 			owner = parent.owner
 		}
 	}
@@ -124,13 +122,14 @@ launch :: proc(call: proc(args: rawptr), args: rawptr, owner: rawptr, on: ^Sched
 	}
 
 	shared().last_id += 1
-	c.id        = shared().last_id
-	c.owner     = owner
-	c.ctx       = context
-	c.call      = call
-	c.args      = args
-	c.returned  = false
-	c.waiting   = Next_Update{}
+	c.id             = shared().last_id
+	c.owner          = owner
+	c.ctx            = context
+	c.call           = call
+	c.args           = args
+	c.returned       = false
+	c.refused_pauses = 0
+	c.waiting        = Next_Update{}
 	append(&s.active, c)
 
 	handle := Handle{c, c.id}
@@ -156,18 +155,13 @@ resume :: proc(c: ^Coroutine) {
 	state.current       = previous
 	state.current_fiber = previous_fiber
 
-	if c.returned {
-		if c.id != 0 {
-			end(c)
-		}
-		run_cleanups(c)
-		c.status = .Ended
-	} else {
+	if !c.returned {
 		c.status = .Paused
-		if c.id == 0 { // It was stopped while it was running.
-			end(c)
-		}
+		return
 	}
+	c.id     = 0
+	c.status = .Ended
+	c.scheduler.any_ended = true
 }
 
 // The first procedure on every coroutine's stack.
@@ -183,47 +177,36 @@ coroutine_main :: proc "c" () -> ! {
 }
 
 // Every way to pause goes through here. The tag lets RavenLS work out which procedures can pause.
-@(tag="pauses")
-pause :: proc(waiting: Waiting, loc: runtime.Source_Code_Location) {
+//
+// Returns false, without pausing, once the coroutine has been stopped.
+@(tag="pauses", require_results)
+pause :: proc(waiting: Waiting, loc: runtime.Source_Code_Location) -> (ok: bool) {
 	c := require_current(loc)
-	assert(!c.cleaning_up, "a co.on_exit cleanup cannot pause", loc)
+	if c.id == 0 {
+		c.refused_pauses += 1
+		assert(c.refused_pauses < MAX_REFUSED_PAUSES, "a stopped coroutine must return when a pause returns false", loc)
+		return false
+	}
 	c.waiting = waiting
 	fiber_switch(&c.fiber, c.return_to)
+	return c.id != 0
 }
 
-// Makes handles stale and cleans up. A running coroutine gets here again when it pauses.
+// Makes handles stale and lets the coroutine return, which runs its `defer`s. One that is running
+// carries on, and finds out at its next pause.
 end :: proc(c: ^Coroutine) {
 	c.id = 0
 	c.scheduler.any_ended = true
 
-	if c.status == .Paused {
-		c.status = .Ended
-		if others, ok := c.waiting.(Others); ok && others.stop_with_me {
-			for handle in others.handles {
-				stop(handle)
-			}
-		}
-	}
-	run_cleanups(c)
-}
-
-run_cleanups :: proc(c: ^Coroutine) {
-	if c.cleaning_up {
+	if c.status != .Paused {
 		return
 	}
-	state    := shared()
-	previous := state.current
-	state.current = c
-	context       = c.ctx
-
-	c.cleaning_up = true
-	for len(c.cleanups) > 0 {
-		cleanup := pop(&c.cleanups)
-		cleanup.call(cleanup.arg)
+	if others, ok := c.waiting.(Others); ok && others.stop_with_me {
+		for handle in others.handles {
+			stop(handle)
+		}
 	}
-	c.cleaning_up = false
-
-	state.current = previous
+	resume(c)
 }
 
 is_ready :: proc(c: ^Coroutine) -> bool {
@@ -298,7 +281,6 @@ retire_record :: proc(c: ^Coroutine) {
 new_coroutine :: proc(s: ^Scheduler, loc: runtime.Source_Code_Location) -> ^Coroutine {
 	c := new_record(loc)
 	c.scheduler = s
-	c.cleanups.allocator = s.allocator
 	c.arena.backing_allocator  = s.allocator
 	c.arena.minimum_block_size = ARENA_BLOCK_SIZE
 	ok := fiber_create(&c.fiber, s.stack_size if s.stack_size > 0 else DEFAULT_STACK_SIZE)
@@ -314,18 +296,14 @@ recycle_ended :: proc(s: ^Scheduler) {
 			kept += 1
 			continue
 		}
-		// Not done in `end`, since a coroutine that stops itself runs on until its next pause.
 		runtime.arena_free_all(&c.arena)
-		if !c.returned {
-			fiber_reset(&c.fiber)
-		}
 		append(&s.unused, c)
 	}
 	resize(&s.active, kept)
 }
 
 destroy_scheduler :: proc(s: ^Scheduler) {
-	// Not a range loop, since a cleanup can start another coroutine.
+	// Not a range loop, since a `defer` can start another coroutine.
 	for i := 0; i < len(s.active); i += 1 {
 		if c := s.active[i]; c.id != 0 {
 			end(c)
@@ -335,7 +313,6 @@ destroy_scheduler :: proc(s: ^Scheduler) {
 
 	for c in s.unused {
 		fiber_destroy(&c.fiber)
-		delete(c.cleanups)
 		runtime.arena_destroy(&c.arena)
 		retire_record(c)
 	}
@@ -357,68 +334,74 @@ destroy_scheduler :: proc(s: ^Scheduler) {
 
 // `args` only has to live until `launch` returns, because the coroutine copies them to its own stack first.
 
-start_0 :: proc(p: proc(), owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
+start_0 :: proc(p: proc() -> bool, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
 	p := p
 	return launch(proc(args: rawptr) {
-		p := (^proc())(args)^
-		p()
+		p := (^proc() -> bool)(args)^
+		_ = p()
 	}, &p, owner, on, loc)
 }
 
-start_1 :: proc(p: proc(a: $A), a: A, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
-	Args :: struct { p: proc(a: A), a: A }
+start_1 :: proc(p: proc(a: $A) -> bool, a: A, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
+	Args :: struct { p: proc(a: A) -> bool, a: A }
 	args := Args{p, a}
 	return launch(proc(args: rawptr) {
 		using args := (^Args)(args)^
-		p(a)
+		_ = p(a)
 	}, &args, owner, on, loc)
 }
 
-start_2 :: proc(p: proc(a: $A, b: $B), a: A, b: B, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
-	Args :: struct { p: proc(a: A, b: B), a: A, b: B }
+start_2 :: proc(p: proc(a: $A, b: $B) -> bool, a: A, b: B, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
+	Args :: struct { p: proc(a: A, b: B) -> bool, a: A, b: B }
 	args := Args{p, a, b}
 	return launch(proc(args: rawptr) {
 		using args := (^Args)(args)^
-		p(a, b)
+		_ = p(a, b)
 	}, &args, owner, on, loc)
 }
 
-start_3 :: proc(p: proc(a: $A, b: $B, c: $C), a: A, b: B, c: C, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
-	Args :: struct { p: proc(a: A, b: B, c: C), a: A, b: B, c: C }
+start_3 :: proc(p: proc(a: $A, b: $B, c: $C) -> bool, a: A, b: B, c: C, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
+	Args :: struct { p: proc(a: A, b: B, c: C) -> bool, a: A, b: B, c: C }
 	args := Args{p, a, b, c}
 	return launch(proc(args: rawptr) {
 		using args := (^Args)(args)^
-		p(a, b, c)
+		_ = p(a, b, c)
 	}, &args, owner, on, loc)
 }
 
-start_4 :: proc(p: proc(a: $A, b: $B, c: $C, d: $D), a: A, b: B, c: C, d: D, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
-	Args :: struct { p: proc(a: A, b: B, c: C, d: D), a: A, b: B, c: C, d: D }
+start_4 :: proc(p: proc(a: $A, b: $B, c: $C, d: $D) -> bool, a: A, b: B, c: C, d: D, owner: rawptr = nil, on: ^Scheduler = nil, loc := #caller_location) -> Handle {
+	Args :: struct { p: proc(a: A, b: B, c: C, d: D) -> bool, a: A, b: B, c: C, d: D }
 	args := Args{p, a, b, c, d}
 	return launch(proc(args: rawptr) {
 		using args := (^Args)(args)^
-		p(a, b, c, d)
+		_ = p(a, b, c, d)
 	}, &args, owner, on, loc)
 }
 
-on_exit_0 :: proc(p: proc(), loc := #caller_location) {
-	append(&require_current(loc).cleanups, Cleanup{proc(arg: rawptr) { (proc())(arg)() }, rawptr(p)})
+@(require_results)
+wait_for_signal :: proc(signal: ^Signal, loc := #caller_location) -> (ok: bool) {
+	return pause(Signal_Fired{signal, signal.times_fired, max(f64)}, loc)
 }
 
-on_exit_1 :: proc(p: proc(arg: ^$T), arg: ^T, loc := #caller_location) {
-	append(&require_current(loc).cleanups, Cleanup{(proc(arg: rawptr))(p), arg})
-}
-
-wait_for_signal :: proc(signal: ^Signal, timeout: f32 = 0, loc := #caller_location) -> (fired: bool) {
+@(require_results)
+wait_for_signal_or_timeout :: proc(signal: ^Signal, timeout: f32, loc := #caller_location) -> (fired, ok: bool) {
 	times_fired := signal.times_fired
-	give_up_at  := require_current(loc).scheduler.time + f64(timeout) if timeout > 0 else max(f64)
-	pause(Signal_Fired{signal, times_fired, give_up_at}, loc)
-	return signal.times_fired != times_fired
+	give_up_at  := require_current(loc).scheduler.time + f64(timeout)
+	pause(Signal_Fired{signal, times_fired, give_up_at}, loc) or_return
+	return signal.times_fired != times_fired, true
 }
 
-wait_for_handle :: proc(handle: Handle, loc := #caller_location) {
+@(require_results)
+wait_for_handle :: proc(handle: Handle, loc := #caller_location) -> (ok: bool) {
 	handles := [1]Handle{handle}
-	if others := (Others{handles = handles[:]}); !are_done(others) {
-		pause(others, loc)
+	return pause_for(Others{handles = handles[:]}, loc)
+}
+
+// Does not pause for coroutines that are done already.
+@(require_results)
+pause_for :: proc(others: Others, loc: runtime.Source_Code_Location) -> (ok: bool) {
+	if are_done(others) {
+		return true
 	}
+	return pause(others, loc)
 }

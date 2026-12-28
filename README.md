@@ -5,16 +5,19 @@ A coroutine is a normal procedure that can pause and carry on in a later frame.
 ```odin
 import "co"
 
-open_door :: proc(door: ^Door) {
+open_door :: proc(door: ^Door) -> bool {
 	play_sound(.Creak)
-	co.wait(0.5)
-	co.tween(&door.angle, 90, 1.5, .Bounce_Out)
+	co.wait(0.5) or_return
+	co.tween(&door.angle, 90, 1.5, .Bounce_Out) or_return
 	play_sound(.Thud)
+	return true
 }
 
 co.start(open_door, &door) // once
 co.update(dt)              // every frame
 ```
+
+Everything that pauses returns false once the coroutine has been stopped. Follow each with `or_return`, and a stopped coroutine returns through all of its callers and runs every `defer` on the way. The compiler reports a pause whose result is ignored.
 
 Copy the `co` folder into your project. Try it with `odin run examples/cutscene`, and test it with `odin test tests` and `odin test tests/reload`.
 
@@ -23,7 +26,7 @@ Copy the `co` folder into your project. Try it with `odin run examples/cutscene`
 | Outside or inside a coroutine | |
 |---|---|
 | `co.start(p, args..., owner, on)` | Start a coroutine with up to four arguments. It runs right away until its first pause. |
-| `co.stop(handle)` | Stop one. |
+| `co.stop(handle)` | Stop one. Its `defer`s have run when this returns. |
 | `co.stop_all(owner)` | Stop everything started with this owner, such as an enemy that died. |
 | `co.is_running(handle)` | False once it has returned or been stopped. |
 | `co.fire(&signal)` | Continue everything that waits for a `co.Signal`. |
@@ -33,15 +36,16 @@ Copy the `co` folder into your project. Try it with `odin run examples/cutscene`
 
 | Only inside a coroutine | |
 |---|---|
+| **These pause, so follow them with `or_return`** | |
 | `co.yield()` | Pause until the next update. |
 | `co.wait(seconds)`, `co.wait_frames(count)` | Pause for a while. |
 | `co.wait_until(condition, arg)` | Pause until a procedure returns true. |
 | `co.wait_for(&signal, timeout)`, `co.wait_for(handle)` | Pause until a signal is fired or a coroutine ends. |
 | `co.wait_all(handles...)` | Run several together, and continue when all have ended. |
 | `co.race(handles...)` | Continue when the first ends, stop the rest, and return its index. |
-| `co.timer(seconds)` | A coroutine that only waits, as a time limit in a `race`. |
 | `co.tween(&value, target, seconds, curve)` | Move a float or an array of floats over time. |
-| `co.on_exit(cleanup, arg)` | Run a cleanup when this coroutine returns or is stopped. |
+| **These do not** | |
+| `co.timer(seconds)` | Start a coroutine that only waits, as a time limit in a `race`. |
 | `co.allocator()` | Allocate memory that is freed when this coroutine ends. |
 | `co.delta_time()`, `co.self()` | The current `dt`, and this coroutine's handle. |
 
@@ -62,7 +66,7 @@ Give the player ten seconds to answer.
 winner := co.race(
 	co.start(wait_for_answer, &dialog),
 	co.timer(10),
-)
+) or_return
 if winner == 1 do say("Too slow!")
 ```
 
@@ -93,7 +97,9 @@ A coroutine that is paused during a reload finishes on the old code, and ones st
 ## Things to know
 
 - **Waits are timed like Unity's `WaitForSeconds`.** A wait ends on the first update at which its time has passed, and the next one starts from zero, so a chain of short waits takes a little longer than their sum.
-- **Use `co.on_exit` rather than `defer` for anything that must happen.** A stopped coroutine never reaches the end of its scopes, so its `defer` statements do not run.
+- **Use `defer` for anything that must happen.** It runs whether the coroutine returns by itself or is stopped. In a stopped coroutine a `defer` cannot pause: every pause returns false at once.
+- **A coroutine that stops itself carries on until its next pause**, which returns false.
+- **Do not swallow the false.** A stopped coroutine that goes on trying to pause, as in `for { _ = co.yield() }`, would never return, and co reports it with an assertion.
 - **Do not keep temporary memory across a pause.** If you call `free_all(context.temp_allocator)` every frame, whatever a coroutine allocated there is gone when it continues. Use `co.allocator()` instead.
 - **Do not free something that a coroutine still uses.** Give it an owner, and call `stop_all` first.
 - **Each thread has its own coroutines.** Start and update them on the same one.

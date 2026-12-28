@@ -3,15 +3,19 @@ Coroutines for game logic.
 
 A coroutine is a normal procedure that can pause and carry on in a later frame.
 
-	open_door :: proc(door: ^Door) {
+	open_door :: proc(door: ^Door) -> bool {
 		play_sound(.Creak)
-		co.wait(0.5)
-		co.tween(&door.angle, 90, 1.5, .Bounce_Out)
+		co.wait(0.5) or_return
+		co.tween(&door.angle, 90, 1.5, .Bounce_Out) or_return
 		play_sound(.Thud)
+		return true
 	}
 
 	co.start(open_door, &door) // once
 	co.update(dt)              // every frame
+
+Everything that pauses returns false once the coroutine has been stopped. `or_return` passes that on
+until the coroutine has returned, so that every `defer` on the way runs.
 */
 package co
 
@@ -54,14 +58,16 @@ Handle :: struct {
 //	co.start(patrol, enemy, owner = enemy)
 //	co.start(fade_in, &menu, 0.3, on = &ui)
 //
-// Takes up to four arguments, which are copied.
+// Takes up to four arguments, which are copied. What the procedure returns is not used: the bool is there
+// so that it can `or_return`.
 // `owner` is any pointer to group coroutines by, for `stop_all`.
 // `on` is the scheduler that updates it.
 // Inside a coroutine, both default to those of the coroutine that calls `start`.
 start :: proc{start_0, start_1, start_2, start_3, start_4}
 
-// Stops a coroutine and runs its `on_exit` cleanups. Does nothing if it has already ended.
-// A coroutine that stops itself runs on until its next pause, and ends there.
+// Stops a coroutine: the call it is paused in returns false, so that it returns and its `defer`s run.
+// That has happened when `stop` returns. Does nothing if it has already ended.
+// A coroutine that stops itself runs on until its next pause, which returns false.
 stop :: proc(handle: Handle) {
 	if is_running(handle) {
 		end(handle.coroutine)
@@ -164,43 +170,52 @@ destroy :: proc(on: ^Scheduler = nil, loc := #caller_location) {
 // Inside a coroutine: pausing
 //
 // These can be called from any procedure, however deeply nested, as long as a coroutine is running.
+//
+// They return false, at once, when the coroutine has been stopped. Follow each with `or_return`.
+// So a `defer` cannot pause in a stopped coroutine, only in one that returns by itself.
 // ---------------------------------------------------------------------------
 
 // Pauses until the next update.
 //
-//	for !door.is_open do co.yield()
-yield :: proc(loc := #caller_location) {
-	pause(Next_Update{}, loc)
+//	for !door.is_open do co.yield() or_return
+@(require_results)
+yield :: proc(loc := #caller_location) -> (ok: bool) {
+	return pause(Next_Update{}, loc)
 }
 
 // Pauses for a number of seconds, and always at least until the next update.
 // As Unity's WaitForSeconds, it ends on the first update at which the time has passed, and what is
 // left over is dropped: ten waits of 0.09 take one second at 60 updates per second, not 0.9.
-wait :: proc(seconds: f32, loc := #caller_location) {
+@(require_results)
+wait :: proc(seconds: f32, loc := #caller_location) -> (ok: bool) {
 	s := require_current(loc).scheduler
-	pause(Timer{s.time + f64(seconds)}, loc)
+	return pause(Timer{s.time + f64(seconds)}, loc)
 }
 
 // Pauses for a number of updates.
-wait_frames :: proc(count: int, loc := #caller_location) {
+@(require_results)
+wait_frames :: proc(count: int, loc := #caller_location) -> (ok: bool) {
 	for _ in 0..<count {
-		pause(Next_Update{}, loc)
+		pause(Next_Update{}, loc) or_return
 	}
+	return true
 }
 
 // Pauses until `condition(arg)` is true. Checks right away, then once per update.
-wait_until :: proc(condition: proc(arg: $T) -> bool, arg: T, loc := #caller_location) {
+@(require_results)
+wait_until :: proc(condition: proc(arg: $T) -> bool, arg: T, loc := #caller_location) -> (ok: bool) {
 	for !condition(arg) {
-		pause(Next_Update{}, loc)
+		pause(Next_Update{}, loc) or_return
 	}
+	return true
 }
 
 // Pauses until a signal is fired or another coroutine has ended.
 //
-//	co.wait_for(&boss.died)
-//	pressed := co.wait_for(&jump_pressed, timeout = 2)
-//	co.wait_for(handle)
-wait_for :: proc{wait_for_signal, wait_for_handle}
+//	co.wait_for(&boss.died) or_return
+//	pressed := co.wait_for(&jump_pressed, timeout = 2) or_return
+//	co.wait_for(handle) or_return
+wait_for :: proc{wait_for_signal, wait_for_signal_or_timeout, wait_for_handle}
 
 // Pauses until all of these coroutines have ended.
 // If the calling coroutine is stopped meanwhile, they are stopped too.
@@ -208,11 +223,10 @@ wait_for :: proc{wait_for_signal, wait_for_handle}
 //	co.wait_all(
 //		co.start(walk_to, hero, door),
 //		co.start(walk_to, friend, door),
-//	)
-wait_all :: proc(handles: ..Handle, loc := #caller_location) {
-	if others := (Others{handles = handles, stop_with_me = true}); !are_done(others) {
-		pause(others, loc)
-	}
+//	) or_return
+@(require_results)
+wait_all :: proc(handles: ..Handle, loc := #caller_location) -> (ok: bool) {
+	return pause_for(Others{handles = handles, stop_with_me = true}, loc)
 }
 
 // Pauses until the first of these coroutines has ended, stops the rest, and returns the first one's index.
@@ -221,11 +235,10 @@ wait_all :: proc(handles: ..Handle, loc := #caller_location) {
 //	winner := co.race(
 //		co.start(wait_for_answer, &dialog),
 //		co.timer(10),
-//	)
-race :: proc(handles: ..Handle, loc := #caller_location) -> (winner: int) {
-	if others := (Others{handles = handles, just_one = true, stop_with_me = true}); !are_done(others) {
-		pause(others, loc)
-	}
+//	) or_return
+@(require_results)
+race :: proc(handles: ..Handle, loc := #caller_location) -> (winner: int, ok: bool) {
+	pause_for(Others{handles = handles, just_one = true, stop_with_me = true}, loc) or_return
 	winner = -1
 	for handle, i in handles {
 		if winner == -1 && !is_running(handle) {
@@ -233,20 +246,21 @@ race :: proc(handles: ..Handle, loc := #caller_location) -> (winner: int) {
 		}
 		stop(handle)
 	}
-	return
+	return winner, true
 }
 
 // Starts a coroutine that only waits. Gives a `race` a time limit, or a `wait_all` a minimum time.
 timer :: proc(seconds: f32, loc := #caller_location) -> Handle {
 	require_current(loc)
-	return start(proc(seconds: f32) { wait(seconds) }, seconds)
+	return start(proc(seconds: f32) -> bool { return wait(seconds) }, seconds)
 }
 
 // Moves a value to a target over time. Works on floats and arrays of floats.
 //
-//	co.tween(&camera.zoom, 2, 0.5)
-//	co.tween(&enemy.pos, [2]f32{100, 40}, 1, .Cubic_In_Out)
-tween :: proc(value: ^$T, target: T, seconds: f32, curve := ease.Ease.Linear, loc := #caller_location)
+//	co.tween(&camera.zoom, 2, 0.5) or_return
+//	co.tween(&enemy.pos, [2]f32{100, 40}, 1, .Cubic_In_Out) or_return
+@(require_results)
+tween :: proc(value: ^$T, target: T, seconds: f32, curve := ease.Ease.Linear, loc := #caller_location) -> (ok: bool)
 	where intrinsics.type_is_float(T) || (intrinsics.type_is_array(T) && intrinsics.type_is_float(intrinsics.type_elem_type(T))) {
 	self    := require_current(loc)
 	from    := value^
@@ -259,11 +273,12 @@ tween :: proc(value: ^$T, target: T, seconds: f32, curve := ease.Ease.Linear, lo
 		} else {
 			value^ = from + (target - from) * T(amount)
 		}
-		pause(Next_Update{}, loc)
+		pause(Next_Update{}, loc) or_return
 		elapsed += f64(self.scheduler.dt)
 	}
 
 	value^ = target
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +299,7 @@ self :: proc(loc := #caller_location) -> Handle {
 }
 
 // Allocates memory that lives as long as this coroutine. It is all freed at once, after the coroutine
-// has returned or been stopped and its cleanups have run, so there is nothing to delete.
+// has returned, also when it was stopped, so there is nothing to delete.
 //
 //	path := find_path(enemy, co.allocator())
 //
@@ -294,15 +309,6 @@ self :: proc(loc := #caller_location) -> Handle {
 allocator :: proc(loc := #caller_location) -> Allocator {
 	return runtime.arena_allocator(&require_current(loc).arena)
 }
-
-// Registers a cleanup to run when this coroutine ends, whether it returns or is stopped.
-// Cleanups run in reverse order, cannot pause, and must not be given a pointer to a local variable.
-//
-// Use this rather than `defer`: a stopped coroutine never reaches the end of its scopes.
-//
-//	game.input_locked = true
-//	co.on_exit(unlock_input, game)
-on_exit :: proc{on_exit_0, on_exit_1}
 
 // ---------------------------------------------------------------------------
 // Signals

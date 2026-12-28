@@ -10,11 +10,12 @@ App :: struct {
 	steps:      int,
 }
 
-count_to_three :: proc(app: ^App) {
+count_to_three :: proc(app: ^App) -> bool {
 	for _ in 0..<3 {
 		app.steps += 1
-		co.yield()
+		co.yield() or_return
 	}
+	return true
 }
 
 @(export)
