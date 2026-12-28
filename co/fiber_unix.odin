@@ -23,15 +23,10 @@ fiber_create :: proc(f: ^Fiber, stack_size: int) -> bool {
 	}
 	// Stacks grow down. Make overflowing one crash instead of corrupting other memory.
 	virtual.protect(raw_data(memory), PAGE_SIZE, virtual.Protect_No_Access)
-	f.memory = memory
-	fiber_reset(f)
-	return true
-}
-
-// Makes the next switch enter `coroutine_main` from the start.
-fiber_reset :: proc(f: ^Fiber) {
-	f.saved_sp = rawptr(uintptr(raw_data(f.memory)) + uintptr(len(f.memory)))
+	f.memory   = memory
+	f.saved_sp = rawptr(uintptr(raw_data(memory)) + uintptr(len(memory)))
 	f.is_new   = true
+	return true
 }
 
 fiber_destroy :: proc(f: ^Fiber) {

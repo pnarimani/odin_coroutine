@@ -6,8 +6,7 @@ package co
 import win32 "core:sys/windows"
 
 Fiber :: struct {
-	handle:     rawptr,
-	stack_size: uint,
+	handle: rawptr,
 }
 
 foreign import kernel32 "system:Kernel32.lib"
@@ -25,20 +24,12 @@ current_fiber_handle :: asm() -> (handle: rawptr) [handle = %rax, #volatile] {
 }
 
 fiber_create :: proc(f: ^Fiber, stack_size: int) -> bool {
-	f.stack_size = uint(stack_size)
-	f.handle     = CreateFiberEx(0, f.stack_size, 0, fiber_main, nil)
+	f.handle = CreateFiberEx(0, uint(stack_size), 0, fiber_main, nil)
 	return f.handle != nil
 }
 
 fiber_main :: proc "system" (_: rawptr) {
 	coroutine_main()
-}
-
-// Makes the next switch enter `coroutine_main` from the start.
-fiber_reset :: proc(f: ^Fiber) {
-	win32.DeleteFiber(f.handle)
-	ok := fiber_create(f, int(f.stack_size))
-	assert(ok, "out of memory for a coroutine stack")
 }
 
 fiber_destroy :: proc(f: ^Fiber) {

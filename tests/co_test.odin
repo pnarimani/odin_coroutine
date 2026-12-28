@@ -18,7 +18,7 @@ State :: struct {
 	log:     [dynamic]int,
 }
 
-frames :: proc(count: int) { co.wait_frames(count) }
+frames :: proc(count: int) -> bool { return co.wait_frames(count) }
 
 updates_until_done :: proc(h: co.Handle, dt: f32 = DT, on: ^co.Scheduler = nil) -> (count: int) {
 	for co.is_running(h) && count < 100_000 {
@@ -32,12 +32,13 @@ updates_until_done :: proc(h: co.Handle, dt: f32 = DT, on: ^co.Scheduler = nil) 
 starts_right_away_and_yields :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	h := co.start(proc(s: ^State) {
+	h := co.start(proc(s: ^State) -> bool {
 		s.a = 1
-		co.yield()
+		co.yield() or_return
 		s.a = 2
-		co.wait_frames(3)
+		co.wait_frames(3) or_return
 		s.a = 3
+		return true
 	}, &s)
 	testing.expect_value(t, s.a, 1)
 	co.update(DT)
@@ -57,11 +58,11 @@ passes_all_arguments :: proc(t: ^testing.T) {
 	defer co.destroy()
 	@(thread_local) total: f64
 	total = 0
-	co.start(proc() { co.yield(); total += 1 })
-	co.start(proc(a: f32) { co.yield(); total += f64(a) }, 10)
-	co.start(proc(a: int, b: [64]f64) { co.yield(); total += f64(a) + b[63] }, 100, [64]f64{63 = 1000})
-	co.start(proc(a: u8, b: string, c: f64) { co.yield(); total += f64(len(b)) * c }, 0, "ab", 5000)
-	co.start(proc(a: u8, b: string, c: f64, d: ^f64) { co.yield(); d^ += c }, 0, "ab", 100000, &total)
+	co.start(proc() -> bool { co.yield() or_return; total += 1; return true })
+	co.start(proc(a: f32) -> bool { co.yield() or_return; total += f64(a); return true }, 10)
+	co.start(proc(a: int, b: [64]f64) -> bool { co.yield() or_return; total += f64(a) + b[63]; return true }, 100, [64]f64{63 = 1000})
+	co.start(proc(a: u8, b: string, c: f64) -> bool { co.yield() or_return; total += f64(len(b)) * c; return true }, 0, "ab", 5000)
+	co.start(proc(a: u8, b: string, c: f64, d: ^f64) -> bool { co.yield() or_return; d^ += c; return true }, 0, "ab", 100000, &total)
 	co.update(DT)
 	testing.expect_value(t, total, 1 + 10 + 100 + 1000 + 10000 + 100000)
 }
@@ -69,23 +70,25 @@ passes_all_arguments :: proc(t: ^testing.T) {
 @(test)
 time_past_the_end_of_a_wait_is_dropped :: proc(t: ^testing.T) {
 	defer co.destroy()
-	waits :: proc() {
+	waits :: proc() -> bool {
 		for _ in 0..<100 {
-			co.wait(0.1)
+			co.wait(0.1) or_return
 		}
+		return true
 	}
 	// Every wait ends on a whole update: at 0.07 seconds each, a wait of 0.1 takes two.
 	testing.expect_value(t, updates_until_done(co.start(waits), 1.0 / 60.0), 600)
 	testing.expect_value(t, updates_until_done(co.start(waits), 1.0 / 30.0), 300)
 	testing.expect_value(t, updates_until_done(co.start(waits), 0.07), 200)
 
-	mixed :: proc() {
+	mixed :: proc() -> bool {
 		x: f32
 		for _ in 0..<10 {
-			co.wait(0.13)
-			co.tween(&x, 1, 0.17)
-			co.tween(&x, 0, 0.2)
+			co.wait(0.13) or_return
+			co.tween(&x, 1, 0.17) or_return
+			co.tween(&x, 0, 0.2) or_return
 		}
+		return true
 	}
 	testing.expect_value(t, updates_until_done(co.start(mixed), 1.0 / 60.0), 310)
 	testing.expect_value(t, updates_until_done(co.start(mixed), 1.0 / 25.0), 140)
@@ -95,9 +98,9 @@ time_past_the_end_of_a_wait_is_dropped :: proc(t: ^testing.T) {
 a_hitch_does_not_cause_a_rush :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	co.start(proc(s: ^State) {
+	co.start(proc(s: ^State) -> bool {
 		for {
-			co.wait(0.1)
+			co.wait(0.1) or_return
 			s.a += 1
 		}
 	}, &s)
@@ -110,9 +113,9 @@ a_hitch_does_not_cause_a_rush :: proc(t: ^testing.T) {
 waits_always_pause :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	co.start(proc(s: ^State) {
+	co.start(proc(s: ^State) -> bool {
 		for {
-			co.wait(0)
+			co.wait(0) or_return
 			s.a += 1
 		}
 	}, &s)
@@ -124,7 +127,7 @@ waits_always_pause :: proc(t: ^testing.T) {
 each_state_has_its_own_coroutines :: proc(t: ^testing.T) {
 	first, second: co.State
 	defer co.use_state(nil)
-	waits :: proc() { co.yield() }
+	waits :: proc() -> bool { return co.yield() }
 
 	co.use_state(&first)
 	a := co.start(waits)
@@ -146,9 +149,10 @@ each_state_has_its_own_coroutines :: proc(t: ^testing.T) {
 wait_until_a_condition :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	h := co.start(proc(s: ^State) {
-		co.wait_until(proc(s: ^State) -> bool { return s.a == 3 }, s)
+	h := co.start(proc(s: ^State) -> bool {
+		co.wait_until(proc(s: ^State) -> bool { return s.a == 3 }, s) or_return
 		s.b = 1
+		return true
 	}, &s)
 	co.update(DT)
 	testing.expect_value(t, s.b, 0)
@@ -159,18 +163,21 @@ wait_until_a_condition :: proc(t: ^testing.T) {
 }
 
 @(test)
-stopping_runs_cleanups_in_reverse :: proc(t: ^testing.T) {
+stopping_runs_the_defers_of_every_caller :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
 	defer delete(s.log)
-	body :: proc(s: ^State, forever: bool) {
-		co.on_exit(proc(s: ^State) { append(&s.log, 1) }, s)
-		co.on_exit(proc(s: ^State) { append(&s.log, 2) }, s)
-		co.on_exit(proc() {})
+	loop :: proc(s: ^State, forever: bool) -> bool {
+		local := 2
+		defer append(&s.log, local)
 		for {
-			co.yield()
-			if !forever { return }
+			co.yield() or_return
+			if !forever { return true }
 		}
+	}
+	body :: proc(s: ^State, forever: bool) -> bool {
+		defer append(&s.log, 1)
+		return loop(s, forever)
 	}
 	h := co.start(body, &s, true)
 	co.update(DT)
@@ -190,15 +197,16 @@ stopping_runs_cleanups_in_reverse :: proc(t: ^testing.T) {
 stopping_itself_ends_at_the_next_pause :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	co.start(proc(s: ^State) {
-		co.on_exit(proc(s: ^State) { s.b += 1 }, s)
-		co.yield()
+	co.start(proc(s: ^State) -> bool {
+		defer s.b += 1
+		co.yield() or_return
 		me := co.self()
 		co.stop(me)
 		s.a = 1
-		assert(!co.is_running(me) && s.b == 1)
-		co.yield()
+		assert(!co.is_running(me) && s.b == 0)
+		co.yield() or_return
 		s.a = 2
+		return true
 	}, &s)
 	for _ in 0..<5 { co.update(DT) }
 	testing.expect_value(t, s.a, 1)
@@ -209,16 +217,18 @@ stopping_itself_ends_at_the_next_pause :: proc(t: ^testing.T) {
 a_child_can_stop_its_starter :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	co.start(proc(s: ^State) {
+	co.start(proc(s: ^State) -> bool {
 		s.handle = co.self()
-		co.start(proc(s: ^State) {
+		co.start(proc(s: ^State) -> bool {
 			co.stop(s.handle)
-			co.yield()
+			co.yield() or_return
 			s.b = 1
+			return true
 		}, s)
 		s.a = 1
-		co.yield()
+		co.yield() or_return
 		s.a = 2
+		return true
 	}, &s)
 	for _ in 0..<5 { co.update(DT) }
 	testing.expect_value(t, s.a, 1)
@@ -232,11 +242,11 @@ owners_are_inherited_and_span_schedulers :: proc(t: ^testing.T) {
 	defer co.destroy(&ui)
 	enemy, other: State
 
-	count :: proc(n: ^int) { for { co.yield(); n^ += 1 } }
+	count :: proc(n: ^int) -> bool { for { co.yield() or_return; n^ += 1 } }
 
-	co.start(proc(s: ^State) {
+	co.start(proc(s: ^State) -> bool {
 		co.start(count, &s.a)
-		count(&s.b)
+		return count(&s.b)
 	}, &enemy, owner = &enemy)
 	co.start(count, &enemy.c, owner = &enemy, on = &ui)
 	co.start(count, &other.a, owner = &other)
@@ -257,8 +267,9 @@ children_stay_on_the_same_clock :: proc(t: ^testing.T) {
 	defer co.destroy(&ui)
 	defer co.destroy()
 	s: State
-	co.start(proc(s: ^State) {
-		co.start(proc(s: ^State) { co.yield(); s.a = 1 }, s)
+	co.start(proc(s: ^State) -> bool {
+		co.start(proc(s: ^State) -> bool { co.yield() or_return; s.a = 1; return true }, s)
+		return true
 	}, &s, on = &ui)
 	co.update(DT)
 	testing.expect_value(t, s.a, 0)
@@ -270,11 +281,11 @@ children_stay_on_the_same_clock :: proc(t: ^testing.T) {
 wait_all_continues_in_the_same_frame :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	h := co.start(proc(s: ^State) {
-		co.wait_all(co.start(frames, 2), co.start(frames, 5), co.start(proc() {}))
+	h := co.start(proc(s: ^State) -> bool {
+		co.wait_all(co.start(frames, 2), co.start(frames, 5), co.start(proc() -> bool { return true })) or_return
 		s.a = 1
-		co.wait_all()
-		co.wait_for(co.start(frames, 1))
+		co.wait_all() or_return
+		return co.wait_for(co.start(frames, 1))
 	}, &s)
 	testing.expect_value(t, updates_until_done(h), 6)
 }
@@ -283,13 +294,14 @@ wait_all_continues_in_the_same_frame :: proc(t: ^testing.T) {
 race_stops_the_losers :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	h := co.start(proc(s: ^State) {
-		slow :: proc(s: ^State) {
-			co.on_exit(proc(s: ^State) { s.b += 1 }, s)
-			co.wait(100)
+	h := co.start(proc(s: ^State) -> bool {
+		slow :: proc(s: ^State) -> bool {
+			defer s.b += 1
+			return co.wait(100)
 		}
-		s.a = co.race(co.start(slow, s), co.timer(0.5), co.start(slow, s))
-		s.c = co.race()
+		s.a = co.race(co.start(slow, s), co.timer(0.5), co.start(slow, s)) or_return
+		s.c = co.race() or_return
+		return true
 	}, &s)
 	testing.expect_value(t, updates_until_done(h), 30)
 	testing.expect_value(t, s.a, 1)
@@ -301,12 +313,15 @@ race_stops_the_losers :: proc(t: ^testing.T) {
 stopping_a_group_stops_its_members :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	forever :: proc(s: ^State) {
-		co.on_exit(proc(s: ^State) { s.a += 1 }, s)
-		for { co.yield() }
+	forever :: proc(s: ^State) -> bool {
+		defer s.a += 1
+		for { co.yield() or_return }
 	}
-	h := co.start(proc(s: ^State) {
-		co.wait_all(co.start(forever, s), co.start(proc(s: ^State) { co.race(co.start(forever, s)) }, s))
+	h := co.start(proc(s: ^State) -> bool {
+		return co.wait_all(
+			co.start(forever, s),
+			co.start(proc(s: ^State) -> bool { _ = co.race(co.start(forever, s)) or_return; return true }, s),
+		)
 	}, &s)
 	co.update(DT)
 	co.stop(h)
@@ -315,7 +330,7 @@ stopping_a_group_stops_its_members :: proc(t: ^testing.T) {
 	// Waiting for a coroutine does not make it a member.
 	s = {}
 	s.handle = co.start(forever, &s)
-	h = co.start(proc(h: co.Handle) { co.wait_for(h) }, s.handle)
+	h = co.start(proc(h: co.Handle) -> bool { return co.wait_for(h) }, s.handle)
 	co.stop(h)
 	testing.expect(t, co.is_running(s.handle))
 }
@@ -325,10 +340,12 @@ signals :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
 	co.fire(&s.signal) // Not remembered.
-	co.start(proc(s: ^State) {
-		s.a = int(co.wait_for(&s.signal))
-		s.b = int(co.wait_for(&s.signal, timeout = 0.5))
+	co.start(proc(s: ^State) -> bool {
+		co.wait_for(&s.signal) or_return
+		s.a = 1
+		s.b = int(co.wait_for(&s.signal, timeout = 0.5) or_return)
 		s.c = 1
+		return true
 	}, &s)
 	co.update(DT)
 	testing.expect_value(t, s.a, 0)
@@ -346,7 +363,7 @@ signals :: proc(t: ^testing.T) {
 tweens :: proc(t: ^testing.T) {
 	defer co.destroy()
 	x: f32 = 10
-	h := co.start(proc(x: ^f32) { co.tween(x, 20, 1) }, &x)
+	h := co.start(proc(x: ^f32) -> bool { return co.tween(x, 20, 1) }, &x)
 	testing.expect_value(t, x, 10)
 	for _ in 0..<30 { co.update(DT) }
 	testing.expect(t, math.abs(x - 15) < 0.001)
@@ -354,31 +371,30 @@ tweens :: proc(t: ^testing.T) {
 	testing.expect_value(t, x, 20)
 
 	v: [3]f64
-	h = co.start(proc(v: ^[3]f64) { co.tween(v, [3]f64{1, 2, 3}, 0.5, .Elastic_Out) }, &v)
+	h = co.start(proc(v: ^[3]f64) -> bool { return co.tween(v, [3]f64{1, 2, 3}, 0.5, .Elastic_Out) }, &v)
 	updates_until_done(h)
 	testing.expect_value(t, v, [3]f64{1, 2, 3})
-	h = co.start(proc(x: ^f32) { co.tween(x, 5, 0) }, &x)
+	h = co.start(proc(x: ^f32) -> bool { return co.tween(x, 5, 0) }, &x)
 	testing.expect(t, !co.is_running(h))
 	testing.expect_value(t, x, 5)
 }
 
 @(test)
-a_cleanup_can_start_a_coroutine :: proc(t: ^testing.T) {
+a_defer_can_start_a_coroutine :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	h := co.start(proc(s: ^State) {
-		co.on_exit(proc(s: ^State) {
-			co.start(proc(s: ^State) { co.yield(); s.a += 1 }, s)
-		}, s)
-		co.wait(10)
+	h := co.start(proc(s: ^State) -> bool {
+		defer co.start(proc(s: ^State) -> bool { co.yield() or_return; s.a += 1; return true }, s)
+		return co.wait(10)
 	}, &s, owner = &s)
 	_ = h
-	// Also from inside another coroutine, on whose stack the cleanup then runs.
-	co.start(proc(s: ^State) {
+	// Also when another coroutine stops it.
+	co.start(proc(s: ^State) -> bool {
 		x := 1.5
 		co.stop_all(s)
-		co.yield()
+		co.yield() or_return
 		s.value = f32(x)
+		return true
 	}, &s)
 	co.update(DT)
 	testing.expect_value(t, s.a, 1)
@@ -392,12 +408,13 @@ memory_is_freed_and_stacks_are_reused :: proc(t: ^testing.T) {
 	n: int
 	for round in 0..<200 {
 		for i in 0..<50 {
-			co.start(proc(n: ^int, frames: int) {
+			co.start(proc(n: ^int, frames: int) -> bool {
 				buffer: [1024]int
 				for &b in buffer { b = frames }
-				co.on_exit(proc(n: ^int) { n^ += 1 }, n)
-				co.wait_frames(frames)
+				defer n^ += 1
+				co.wait_frames(frames) or_return
 				for b in buffer { assert(b == frames) }
+				return true
 			}, &n, i % 7, on = &s)
 		}
 		co.update(DT, &s)
@@ -407,7 +424,7 @@ memory_is_freed_and_stacks_are_reused :: proc(t: ^testing.T) {
 	co.destroy(&s)
 	testing.expect_value(t, n, 200 * 50)
 	// Usable again.
-	co.start(proc() { co.yield() }, on = &s)
+	co.start(proc() -> bool { return co.yield() }, on = &s)
 	co.destroy(&s)
 }
 
@@ -418,28 +435,27 @@ its_allocator_lives_as_long_as_the_coroutine :: proc(t: ^testing.T) {
 	defer co.destroy(&s)
 	sum: int
 
-	body :: proc(sum: ^int, stop_itself, forever: bool) {
+	body :: proc(sum: ^int, stop_itself, forever: bool) -> bool {
 		Data :: struct { sum: ^int, numbers: [dynamic]int }
 		data := new(Data, co.allocator())
 		assert(data.sum == nil && data.numbers == nil, "recycled memory must be zeroed")
 		data.sum = sum
 		data.numbers.allocator = co.allocator()
-		co.on_exit(proc(data: ^Data) {
-			for n in data.numbers { data.sum^ += n }
-		}, data)
+		defer for n in data.numbers { data.sum^ += n }
 
 		for i in 0..<5000 {
 			append(&data.numbers, 1)
-			if i % 1000 == 0 { co.yield() }
+			if i % 1000 == 0 { co.yield() or_return }
 		}
 		if stop_itself {
 			co.stop(co.self())
 			// Still running, so the memory must still be there.
 			append(&data.numbers, 1)
 			assert(len(data.numbers) == 5001 && data.numbers[4999] == 1)
-			co.yield()
+			co.yield() or_return
 		}
-		for forever { co.yield() }
+		for forever { co.yield() or_return }
+		return true
 	}
 
 	for _ in 0..<3 {
@@ -450,7 +466,7 @@ its_allocator_lives_as_long_as_the_coroutine :: proc(t: ^testing.T) {
 		for _ in 0..<10 { co.update(DT, &s) }
 		testing.expect(t, !co.is_running(returns) && !co.is_running(stops_self))
 		co.stop(is_stopped)
-		testing.expect_value(t, sum, 15000)
+		testing.expect_value(t, sum, 15001) // Its defer also sees what was added after it stopped itself.
 		co.update(DT, &s)
 		for c in s.unused {
 			testing.expect_value(t, c.arena.total_used, 0)
@@ -464,7 +480,7 @@ its_allocator_lives_as_long_as_the_coroutine :: proc(t: ^testing.T) {
 @(test)
 registers_survive_a_switch :: proc(t: ^testing.T) {
 	defer co.destroy()
-	churn :: proc(seed: int, result: ^f64) {
+	churn :: proc(seed: int, result: ^f64) -> bool {
 		i: [12]int
 		f: [12]f64
 		for &x, n in i { x = seed + n }
@@ -474,10 +490,11 @@ registers_survive_a_switch :: proc(t: ^testing.T) {
 		for _ in 0..<1000 {
 			a += 1; b += a; c ~= b; d += c; e ~= d; g += e; h ~= g; j += h; k ~= j; l += k
 			p += 1; q += p * 0.5; r -= q; s += r * 0.25; u -= s; v += u * 0.125; w -= v; x += w * 0.5; y -= x; z += y * 0.5
-			if result != nil && seed >= 0 { co.yield() }
+			if result != nil && seed >= 0 { co.yield() or_return }
 		}
 		sum := a ~ b ~ c ~ d ~ e ~ g ~ h ~ j ~ k ~ l
 		result^ = f64(sum % 1000003) + p + q + r + s + u + v + w + x + y + z
+		return true
 	}
 	// Eight at once must give the same as each one alone.
 	together, alone: [8]f64
@@ -491,12 +508,14 @@ registers_survive_a_switch :: proc(t: ^testing.T) {
 @(test)
 nested_calls_can_pause :: proc(t: ^testing.T) {
 	defer co.destroy()
-	depth :: proc(n: int) -> int {
-		co.yield()
-		return 0 if n == 0 else 1 + depth(n - 1)
+	depth :: proc(n: int) -> (result: int, ok: bool) {
+		co.yield() or_return
+		if n == 0 { return 0, true }
+		below := depth(n - 1) or_return
+		return 1 + below, true
 	}
 	result: int
-	h := co.start(proc(r: ^int) { r^ = depth(200) }, &result)
+	h := co.start(proc(r: ^int) -> bool { r^ = depth(200) or_return; return true }, &result)
 	testing.expect_value(t, updates_until_done(h), 201)
 	testing.expect_value(t, result, 200)
 }
@@ -512,14 +531,14 @@ old_handles_stay_ended_after_destroy :: proc(t: ^testing.T) {
 	defer co.destroy(&first)
 	defer co.destroy(&second)
 
-	old := co.start(proc() { co.yield() }, on = &first)
+	old := co.start(proc() -> bool { return co.yield() }, on = &first)
 	co.destroy(&first)
 	mem.arena_free_all(&arena)
 	testing.expect(t, !co.is_running(old))
 
 	later := [2]co.Handle {
-		co.start(proc() { co.yield() }, on = &first),
-		co.start(proc() { co.yield() }, on = &second),
+		co.start(proc() -> bool { return co.yield() }, on = &first),
+		co.start(proc() -> bool { return co.yield() }, on = &second),
 	}
 	testing.expect(t, !co.is_running(old), "the old handle refers to a later coroutine")
 	co.stop(old)
@@ -541,8 +560,9 @@ use_stack :: proc(bytes: int) -> int {
 stacks_have_the_default_size :: proc(t: ^testing.T) {
 	defer co.destroy()
 	s: State
-	co.start(proc(s: ^State) {
+	co.start(proc(s: ^State) -> bool {
 		s.a = use_stack(co.DEFAULT_STACK_SIZE / 4 * 3)
+		return true
 	}, &s)
 	testing.expect(t, s.a > 0)
 }

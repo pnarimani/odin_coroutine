@@ -20,46 +20,45 @@ Game :: struct {
 	gate_opened:  co.Signal,
 }
 
-intro :: proc(game: ^Game) {
+intro :: proc(game: ^Game) -> bool {
 	game.input_locked = true
-	co.on_exit(unlock_input, game)
+	defer game.input_locked = false
 
-	say(&game.guard, "Halt! Who goes there?")
-	co.wait(0.5)
+	say(&game.guard, "Halt! Who goes there?") or_return
+	co.wait(0.5) or_return
 
 	co.start(open_gate, game)
-	co.wait_for(&game.gate_opened)
+	co.wait_for(&game.gate_opened) or_return
 
 	co.wait_all(
 		co.start(walk_to, &game.hero,  Vec2{10, 0}),
 		co.start(walk_to, &game.guard, Vec2{12, 0}),
-	)
-	say(&game.hero, "Finally inside.")
+	) or_return
+	return say(&game.hero, "Finally inside.")
 }
 
-open_gate :: proc(game: ^Game) {
-	co.tween(&game.gate_height, 3, 1, .Bounce_Out)
+open_gate :: proc(game: ^Game) -> bool {
+	co.tween(&game.gate_height, 3, 1, .Bounce_Out) or_return
 	fmt.println("* the gate is open *")
 	co.fire(&game.gate_opened)
+	return true
 }
 
-walk_to :: proc(actor: ^Actor, target: Vec2) {
-	co.tween(&actor.pos, target, 1.5, .Sine_In_Out)
+walk_to :: proc(actor: ^Actor, target: Vec2) -> bool {
+	co.tween(&actor.pos, target, 1.5, .Sine_In_Out) or_return
 	fmt.printfln("* %s arrives at %v *", actor.name, actor.pos)
+	return true
 }
 
 // Pauses too, without being a coroutine of its own.
-say :: proc(actor: ^Actor, text: string) {
+say :: proc(actor: ^Actor, text: string) -> bool {
 	fmt.printf("%s: ", actor.name)
 	for letter in text {
 		fmt.print(letter)
-		co.wait(0.03)
+		co.wait(0.03) or_return
 	}
 	fmt.println()
-}
-
-unlock_input :: proc(game: ^Game) {
-	game.input_locked = false
+	return true
 }
 
 main :: proc() {
